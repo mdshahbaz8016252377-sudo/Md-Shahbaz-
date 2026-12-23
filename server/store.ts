@@ -1,0 +1,394 @@
+import crypto from "crypto";
+import fs from "fs";
+import path from "path";
+import type {
+  SiteSetting,
+  CmsSection,
+  ServiceItem,
+  PricingPlan,
+  PortfolioItem,
+  EnquiryRecord,
+  ProjectRecord,
+  InvoiceRecord,
+  PaymentRecord,
+  NotificationRecord,
+  ChatbotKbItem,
+  AuditLogEntry,
+  PublicUser,
+  UserRole,
+  Language,
+} from "../src/types.ts";
+import {
+  createInitialSettings,
+  createInitialCmsSections,
+  createInitialServices,
+  createInitialPricingPlans,
+  createInitialPortfolio,
+  createInitialChatbotKb,
+} from "./seedData.ts";
+
+export interface StoredUser extends PublicUser {
+  passwordHash: string; // format: salt:derivedHex (scrypt)
+}
+
+export interface PasswordResetTokenRecord {
+  id: string;
+  userId: string;
+  tokenHash: string; // SHA-256 hash only; raw token is never persisted
+  expiresAt: string;
+  usedAt: string | null;
+  createdAt: string;
+}
+
+export interface DatabaseSchema {
+  users: StoredUser[];
+  passwordResetTokens: PasswordResetTokenRecord[];
+  settings: SiteSetting[];
+  sections: CmsSection[];
+  services: ServiceItem[];
+  pricingPlans: PricingPlan[];
+  portfolio: PortfolioItem[];
+  enquiries: EnquiryRecord[];
+  projects: ProjectRecord[];
+  invoices: InvoiceRecord[];
+  payments: PaymentRecord[];
+  notifications: NotificationRecord[];
+  chatbotKb: ChatbotKbItem[];
+  auditLogs: AuditLogEntry[];
+  invoiceSeq: number;
+}
+
+const DATA_DIR = path.resolve(process.cwd(), "data");
+const DB_FILE = path.join(DATA_DIR, "db.json");
+
+function createFreshDb(): DatabaseSchema {
+  return {
+    users: [],
+    passwordResetTokens: [],
+    settings: createInitialSettings(),
+    sections: createInitialCmsSections(),
+    services: createInitialServices(),
+    pricingPlans: createInitialPricingPlans(),
+    portfolio: createInitialPortfolio(),
+    enquiries: [],
+    projects: [],
+    invoices: [],
+    payments: [],
+    notifications: [],
+    chatbotKb: createInitialChatbotKb(),
+    auditLogs: [],
+    invoiceSeq: 1,
+  };
+}
+
+let cachedDb: DatabaseSchema | null = null;
+
+export function loadDb(): DatabaseSchema {
+  if (cachedDb) return cachedDb;
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  if (!fs.existsSync(DB_FILE)) {
+    const initial = createFreshDb();
+    saveDb(initial);
+    cachedDb = initial;
+    return initial;
+  }
+  try {
+    const raw = fs.readFileSync(DB_FILE, "utf8");
+    const parsed = JSON.parse(raw) as Partial<DatabaseSchema>;
+    const fresh = createFreshDb();
+    const parsedSettings =
+      Array.isArray(parsed.settings) && parsed.settings.length > 0
+        ? parsed.settings
+        : fresh.settings;
+    const existingSettingKeys = new Set(parsedSettings.map((s) => s.key));
+    const mergedSettings = [
+      ...parsedSettings,
+      ...fresh.settings.filter((s) => !existingSettingKeys.has(s.key)),
+    ];
+    cachedDb = {
+      users: Array.isArray(parsed.users) ? parsed.users : [],
+      passwordResetTokens: Array.isArray(parsed.passwordResetTokens)
+        ? parsed.passwordResetTokens
+        : [],
+      settings: mergedSettings,
+      sections: Array.isArray(parsed.sections) && parsed.sections.length > 0 ? parsed.sections : fresh.sections,
+      services: Array.isArray(parsed.services) ? parsed.services : fresh.services,
+      pricingPlans: Array.isArray(parsed.pricingPlans) ? parsed.pricingPlans : fresh.pricingPlans,
+      portfolio: Array.isArray(parsed.portfolio) ? parsed.portfolio : fresh.portfolio,
+      enquiries: Array.isArray(parsed.enquiries) ? parsed.enquiries : [],
+      projects: Array.isArray(parsed.projects) ? parsed.projects : [],
+      invoices: Array.isArray(parsed.invoices) ? parsed.invoices : [],
+      payments: Array.isArray(parsed.payments) ? parsed.payments : [],
+      notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+      chatbotKb: Array.isArray(parsed.chatbotKb) ? parsed.chatbotKb : fresh.chatbotKb,
+      auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
+      invoiceSeq: typeof parsed.invoiceSeq === "number" ? parsed.invoiceSeq : 1,
+    };
+    return cachedDb;
+  } catch {
+    const fallback = createFreshDb();
+    saveDb(fallback);
+    cachedDb = fallback;
+    return fallback;
+  }
+}
+
+export function saveDb(db: DatabaseSchema): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  const tmpFile = `${DB_FILE}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), "utf8");
+  fs.renameSync(tmpFile, DB_FILE);
+  cachedDb = db;
+}
+
+// Password hashing via Node's built-in scrypt (zero external dependency).
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${derived}`;
+}
+
+export function verifyPassword(password: string, stored: string): boolean {
+  const parts = stored.split(":");
+  if (parts.length !== 2) return false;
+  const [salt, keyHex] = parts;
+  if (!salt || !keyHex) return false;
+  const keyBuf = Buffer.from(keyHex, "hex");
+  const derivedBuf = crypto.scryptSync(password, salt, keyBuf.length);
+  if (keyBuf.length !== derivedBuf.length) return false;
+  return crypto.timingSafeEqual(keyBuf, derivedBuf);
+}
+
+export function safeEqualStrings(a: string, b: string): boolean {
+  const aBuf = Buffer.from(a, "utf8");
+  const bBuf = Buffer.from(b, "utf8");
+  const maxLen = Math.max(aBuf.length, bBuf.length, 1);
+  const aPadded = Buffer.alloc(maxLen);
+  const bPadded = Buffer.alloc(maxLen);
+  aBuf.copy(aPadded);
+  bBuf.copy(bPadded);
+  return aBuf.length === bBuf.length && crypto.timingSafeEqual(aPadded, bPadded);
+}
+
+// Reset token generation & SHA-256 hashing (raw token never stored on server).
+export const RESET_TOKEN_TTL_MS = 1000 * 60 * 30; // 30 minutes
+
+export function generateResetToken(): { rawToken: string; tokenHash: string; expiresAt: string } {
+  const rawToken = crypto.randomBytes(24).toString("base64url");
+  const tokenHash = hashToken(rawToken);
+  const expiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MS).toISOString();
+  return { rawToken, tokenHash, expiresAt };
+}
+
+export function hashToken(token: string): string {
+  return crypto.createHash("sha256").update(token).digest("hex");
+}
+
+// In-memory session store keyed by SHA-256 hash of bearer token.
+interface SessionRecord {
+  userId: string;
+  role: UserRole;
+  expiresAt: number;
+}
+
+const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
+const sessions = new Map<string, SessionRecord>();
+
+export function createSession(userId: string, role: UserRole): string {
+  const token = crypto.randomBytes(32).toString("base64url");
+  sessions.set(hashToken(token), {
+    userId,
+    role,
+    expiresAt: Date.now() + SESSION_TTL_MS,
+  });
+  return token;
+}
+
+export function resolveSession(token: string): SessionRecord | null {
+  if (!token) return null;
+  const key = hashToken(token);
+  const rec = sessions.get(key);
+  if (!rec) return null;
+  if (Date.now() > rec.expiresAt) {
+    sessions.delete(key);
+    return null;
+  }
+  return rec;
+}
+
+export function revokeSession(token: string): void {
+  if (!token) return;
+  sessions.delete(hashToken(token));
+}
+
+export function revokeAllUserSessions(userId: string, keepToken?: string): number {
+  const keepHash = keepToken ? hashToken(keepToken) : null;
+  let removed = 0;
+  for (const [key, rec] of sessions.entries()) {
+    if (rec.userId === userId && key !== keepHash) {
+      sessions.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
+export function countUserSessions(userId: string): number {
+  const now = Date.now();
+  let count = 0;
+  for (const [key, rec] of sessions.entries()) {
+    if (now > rec.expiresAt) {
+      sessions.delete(key);
+      continue;
+    }
+    if (rec.userId === userId) count += 1;
+  }
+  return count;
+}
+
+export function cleanupExpiredSessions(): void {
+  const now = Date.now();
+  for (const [key, rec] of sessions.entries()) {
+    if (now > rec.expiresAt) sessions.delete(key);
+  }
+}
+
+// Per-email + IP failed login lockout tracker (5 failures within 15 min -> 15 min lock).
+interface LockoutEntry {
+  attempts: number[];
+  lockedUntil: number;
+}
+
+const LOCKOUT_WINDOW_MS = 1000 * 60 * 15;
+const LOCKOUT_DURATION_MS = 1000 * 60 * 15;
+const LOCKOUT_THRESHOLD = 5;
+const failedLogins = new Map<string, LockoutEntry>();
+
+function lockoutKey(email: string, ip: string): string {
+  return `${email.toLowerCase()}|${ip}`;
+}
+
+export function getLockoutRemainingMs(email: string, ip: string): number {
+  const key = lockoutKey(email, ip);
+  const entry = failedLogins.get(key);
+  if (!entry) return 0;
+  const now = Date.now();
+  if (entry.lockedUntil > now) {
+    return entry.lockedUntil - now;
+  }
+  return 0;
+}
+
+export function recordFailedLogin(email: string, ip: string): boolean {
+  const key = lockoutKey(email, ip);
+  const now = Date.now();
+  const prev = failedLogins.get(key);
+  const recentAttempts = (prev?.attempts || []).filter((t) => now - t < LOCKOUT_WINDOW_MS);
+  recentAttempts.push(now);
+  const shouldLock = recentAttempts.length >= LOCKOUT_THRESHOLD;
+  failedLogins.set(key, {
+    attempts: shouldLock ? [] : recentAttempts,
+    lockedUntil: shouldLock ? now + LOCKOUT_DURATION_MS : 0,
+  });
+  return shouldLock;
+}
+
+export function clearFailedLogins(email: string, ip: string): void {
+  failedLogins.delete(lockoutKey(email, ip));
+}
+
+// Periodic cleanup of expired sessions & stale lockout entries.
+const cleanupTimer = setInterval(() => {
+  cleanupExpiredSessions();
+  const now = Date.now();
+  for (const [key, entry] of failedLogins.entries()) {
+    const activeAttempts = entry.attempts.filter((t) => now - t < LOCKOUT_WINDOW_MS);
+    if (entry.lockedUntil <= now && activeAttempts.length === 0) {
+      failedLogins.delete(key);
+    }
+  }
+}, 1000 * 60 * 10);
+cleanupTimer.unref();
+
+export function toPublicUser(user: StoredUser): PublicUser {
+  const { passwordHash: _ignored, ...pub } = user;
+  void _ignored;
+  return pub;
+}
+
+export function makeId(prefix: string): string {
+  return `${prefix}_${crypto.randomBytes(6).toString("hex")}`;
+}
+
+export function addAuditLog(
+  db: DatabaseSchema,
+  actorName: string,
+  action: string,
+  entityType: string,
+  entityId: string,
+  details: string
+): void {
+  db.auditLogs.unshift({
+    id: makeId("aud"),
+    actorName,
+    action,
+    entityType,
+    entityId,
+    details,
+    createdAt: new Date().toISOString(),
+  });
+  if (db.auditLogs.length > 200) {
+    db.auditLogs = db.auditLogs.slice(0, 200);
+  }
+}
+
+export function addNotification(
+  db: DatabaseSchema,
+  userId: string,
+  titleEn: string,
+  titleHi: string,
+  bodyEn: string,
+  bodyHi: string
+): void {
+  db.notifications.unshift({
+    id: makeId("ntf"),
+    userId,
+    titleEn,
+    titleHi,
+    bodyEn,
+    bodyHi,
+    isRead: false,
+    readByUserIds: [],
+    createdAt: new Date().toISOString(),
+  });
+  if (db.notifications.length > 250) {
+    db.notifications = db.notifications.slice(0, 250);
+  }
+}
+
+export function isValidLang(value: unknown): value is Language {
+  return value === "en" || value === "hi";
+}
+
+export function isSafeHttpUrl(url: string): boolean {
+  if (!url) return true;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+export function isSafeAssetOrHttpUrl(url: string): boolean {
+  if (!url) return true;
+  const trimmed = url.trim();
+  if (/^\/(?:src\/assets\/images|assets\/aistudio|uploads)\/[a-zA-Z0-9._-]+$/.test(trimmed)) {
+    return true;
+  }
+  return isSafeHttpUrl(trimmed);
+}

@@ -1,0 +1,86 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, sans-serif;
+  --font-sans: "Manrope", "Noto Sans Devanagari", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-obsidian: #05050a;
+  --color-surface: #0c0e18;
+  --color-surface-elevated: #121524;
+  --color-electric: #00d4ff;
+  --color-violet: #8b5cf6;
+  --color-ink: #f4f6fb;
+  --color-muted: #98a0b8;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html {
+  background-color: #05050a;
+  color: #f4f6fb;
+  font-family: var(--font-sans);
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: #05050a;
+  color: #f4f6fb;
+  overflow-x: hidden;
+  letter-spacing: 0.008em;
+}
+
+h1, h2, h3, h4, .font-display {
+  font-family: var(--font-display);
+  text-wrap: balance;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle architectural grid for dark studio hero surfaces */
+.studio-grid {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 56px 56px;
+}
+
+/* Hairline border glow focus */
+.focus-electric:focus-visible {
+  outline: 2px solid #00d4ff;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Print stylesheet for GST-ready INR Invoices */
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #0a0a0f !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-invoice {
+    background: #ffffff !important;
+    color: #0a0a0f !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+  }
+}
