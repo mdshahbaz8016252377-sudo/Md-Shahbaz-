@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   ChevronLeft,
@@ -18,6 +18,8 @@ import { pick, safeHref } from "../lib/format";
 import { WebsiteDemoRunner } from "../demos/WebsiteDemoRunner";
 import { GameDemoRunner } from "../demos/GameDemos";
 import { AppDemoRunner } from "../demos/AppDemos";
+import { DemoCredit } from "../demos/DemoCredit";
+import { ErrorBoundary } from "./ErrorBoundary";
 
 type ViewportMode = "desktop" | "tablet" | "mobile";
 
@@ -59,32 +61,43 @@ export function DemoPreviewModal({
   const currentIdx = navList.findIndex((x) => x.id === item.id);
   const canNavigate = Boolean(onSelectItem && navList.length > 1 && currentIdx >= 0);
 
-  const goPrev = () => {
+  const goPrev = useCallback(() => {
     if (!canNavigate || !onSelectItem) return;
     const nextIdx = (currentIdx - 1 + navList.length) % navList.length;
     onSelectItem(navList[nextIdx]);
-  };
+  }, [canNavigate, onSelectItem, currentIdx, navList]);
 
-  const goNext = () => {
+  const goNext = useCallback(() => {
     if (!canNavigate || !onSelectItem) return;
     const nextIdx = (currentIdx + 1) % navList.length;
     onSelectItem(navList[nextIdx]);
-  };
+  }, [canNavigate, onSelectItem, currentIdx, navList]);
 
+  // Keep body scroll lock isolated to mount/unmount so re-renders never trap overflow="hidden".
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, []);
+
+  const handlersRef = useRef({ onClose, goPrev, goNext, showInfo, canNavigate, demoType: item.demoType });
+  handlersRef.current = { onClose, goPrev, goNext, showInfo, canNavigate, demoType: item.demoType };
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const h = handlersRef.current;
       if (e.key === "Escape") {
-        if (showInfo) {
+        if (h.showInfo) {
           setShowInfo(false);
         } else {
-          onClose();
+          h.onClose();
         }
         return;
       }
       // Keep arrow keys free for typing and playable games (Snake, 2048, Meteor Dodge)
-      if (!canNavigate || item.demoType === "GAME") return;
+      if (!h.canNavigate || h.demoType === "GAME") return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
       if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) {
@@ -92,18 +105,15 @@ export function DemoPreviewModal({
       }
       if (e.key === "ArrowLeft") {
         e.preventDefault();
-        goPrev();
+        h.goPrev();
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        goNext();
+        h.goNext();
       }
     };
     window.addEventListener("keydown", onKey);
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener("keydown", onKey);
-    };
-  });
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const widthClass =
     viewport === "mobile"
@@ -123,20 +133,20 @@ export function DemoPreviewModal({
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex flex-col bg-[#03040A]/95 backdrop-blur-md ${
-        isFullscreen ? "p-0" : "sm:p-2"
+      className={`fixed inset-0 z-[60] flex flex-col bg-slate-950/90 backdrop-blur-md ${
+        isFullscreen ? "p-0" : "sm:p-3"
       }`}
       role="dialog"
       aria-modal="true"
       aria-label={pick(lang, item.titleEn, item.titleHi)}
     >
       <div
-        className={`flex h-full w-full flex-col overflow-hidden bg-[#03040A] ${
-          isFullscreen ? "" : "sm:rounded-2xl sm:border sm:border-white/10"
+        className={`flex h-full min-h-0 w-full flex-col overflow-hidden bg-[#111827] shadow-2xl ${
+          isFullscreen ? "" : "sm:rounded-2xl sm:border sm:border-white/15"
         }`}
       >
         {/* Top Preview Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#080A12] px-3 py-2.5 sm:px-4 sm:py-3">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#080A12] px-3 py-2.5 sm:px-4 sm:py-3">
           {/* Left: Prev / Title / Next */}
           <div className="min-w-0 flex items-center gap-2 sm:gap-3 flex-1">
             {canNavigate && (
@@ -281,7 +291,7 @@ export function DemoPreviewModal({
 
         {/* Collapsible Info & Tech Stack Strip */}
         {showInfo && (
-          <div className="border-b border-white/10 bg-[#0C0E18] px-4 py-3 text-xs text-[#C7CDD9]">
+          <div className="shrink-0 border-b border-white/10 bg-[#0C0E18] px-4 py-3 text-xs text-[#C7CDD9]">
             <div className="mx-auto flex max-w-6xl flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
               <div className="space-y-1.5 max-w-2xl">
                 <p className="font-semibold text-[#F4F6FB]">
@@ -302,7 +312,7 @@ export function DemoPreviewModal({
                   </p>
                 )}
               </div>
-              <div className="flex flex-wrap gap-1.5 sm:justify-end">
+              <div className="flex flex-wrap items-center gap-1.5 sm:justify-end">
                 {item.techStack.map((tech) => (
                   <span
                     key={tech}
@@ -313,61 +323,82 @@ export function DemoPreviewModal({
                 ))}
               </div>
             </div>
+            <div className="mx-auto mt-3 flex max-w-6xl justify-center border-t border-white/10 pt-2.5 sm:justify-start">
+              <DemoCredit tone="dark" compact />
+            </div>
           </div>
         )}
 
         {/* Scrollable Preview Frame */}
-        <div className="flex-1 overflow-auto bg-[#03040A] p-2 sm:p-4">
+        <div
+          className="studio-grid min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-2 sm:p-5"
+          style={{
+            backgroundColor: "#111827",
+            backgroundImage:
+              "radial-gradient(circle at 20% 0%, rgba(0,212,255,0.12), transparent 45%), radial-gradient(circle at 85% 100%, rgba(139,92,246,0.14), transparent 45%)",
+          }}
+        >
           <div
             key={`${item.id}-${resetTick}`}
-            className={`mx-auto min-h-full w-full transition-all duration-200 ${widthClass} ${
+            className={`mx-auto min-h-[600px] w-full transition-all duration-200 ${widthClass} ${
               viewport !== "desktop"
-                ? "overflow-hidden rounded-2xl border border-white/20 bg-[#05050A] shadow-2xl"
-                : "overflow-hidden rounded-xl border border-white/10"
+                ? "overflow-hidden rounded-2xl border-2 border-slate-600/80 bg-white shadow-[0_24px_80px_rgba(0,0,0,0.45)]"
+                : "overflow-hidden rounded-xl border border-white/15 bg-[#0F172A] shadow-[0_24px_80px_rgba(0,0,0,0.38)]"
             }`}
           >
             {/* Device Frame Top Bar on Tablet / Mobile */}
             {viewport !== "desktop" && (
-              <div className="flex items-center justify-between border-b border-white/10 bg-[#0C0E18] px-3 py-1.5 text-[10px] font-mono text-[#98A0B8]">
+              <div className="flex items-center justify-between border-b border-slate-700 bg-slate-900 px-3.5 py-2 text-[10px] font-mono text-slate-300">
                 <div className="flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-rose-400/70" />
-                  <span className="h-2 w-2 rounded-full bg-amber-400/70" />
-                  <span className="h-2 w-2 rounded-full bg-emerald-400/70" />
+                  <span className="h-2.5 w-2.5 rounded-full bg-rose-400" />
+                  <span className="h-2.5 w-2.5 rounded-full bg-amber-400" />
+                  <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" />
                 </div>
                 <span>{viewport === "mobile" ? "390px · Mobile Frame" : "768px · Tablet Frame"}</span>
-                <span>{item.demoType || "DEMO"}</span>
+                <span className="font-semibold text-sky-300">{item.demoType || "DEMO"}</span>
               </div>
             )}
 
-            {/* Container query scope so WebsiteDemoRunner responds to frame width */}
-            <div className="@container min-h-full w-full">
-              {item.demoType === "WEBSITE" && item.demoKey ? (
-                <WebsiteDemoRunner demoKey={item.demoKey} />
-              ) : item.demoType === "GAME" && item.demoKey ? (
-                <GameDemoRunner demoKey={item.demoKey} />
-              ) : item.demoType === "APP" && item.demoKey ? (
-                <AppDemoRunner demoKey={item.demoKey} />
-              ) : (
-                <div className="flex min-h-[420px] flex-col items-center justify-center bg-[#0C0E18] p-8 text-center space-y-4">
-                  <p className="font-display text-xl font-bold text-[#F4F6FB]">
-                    {pick(lang, item.titleEn, item.titleHi)}
-                  </p>
-                  <p className="max-w-md text-sm text-[#98A0B8]">
-                    {pick(lang, item.summaryEn, item.summaryHi)}
-                  </p>
-                  {extHref && (
-                    <a
-                      href={extHref}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#00D4FF] px-4 py-2 text-xs font-semibold text-[#05050A]"
-                    >
-                      {pick(lang, "Open External Site", "बाहरी साइट खोलें")}
-                      <ExternalLink className="h-3.5 w-3.5" />
-                    </a>
-                  )}
-                </div>
-              )}
+            {/* Container query scope wrapped in ErrorBoundary */}
+            <div className="@container min-h-[560px] w-full">
+              <ErrorBoundary
+                resetKey={`${item.id}-${resetTick}`}
+                fallbackTitle={pick(lang, "Demo preview could not render", "डेमो प्रीव्यू लोड नहीं हो सका")}
+                fallbackMessage={pick(
+                  lang,
+                  "Click Retry to reload this interactive concept demo.",
+                  "इस इंटरएक्टिव डेमो को पुनः लोड करने के लिए Retry पर क्लिक करें।"
+                )}
+                onReset={() => setResetTick((t) => t + 1)}
+              >
+                {item.demoType === "WEBSITE" && item.demoKey ? (
+                  <WebsiteDemoRunner demoKey={item.demoKey} />
+                ) : item.demoType === "GAME" && item.demoKey ? (
+                  <GameDemoRunner demoKey={item.demoKey} />
+                ) : item.demoType === "APP" && item.demoKey ? (
+                  <AppDemoRunner demoKey={item.demoKey} />
+                ) : (
+                  <div className="flex min-h-[420px] flex-col items-center justify-center bg-[#0C0E18] p-8 text-center space-y-4">
+                    <p className="font-display text-xl font-bold text-[#F4F6FB]">
+                      {pick(lang, item.titleEn, item.titleHi)}
+                    </p>
+                    <p className="max-w-md text-sm text-[#98A0B8]">
+                      {pick(lang, item.summaryEn, item.summaryHi)}
+                    </p>
+                    {extHref && (
+                      <a
+                        href={extHref}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#00D4FF] px-4 py-2 text-xs font-semibold text-[#05050A]"
+                      >
+                        {pick(lang, "Open External Site", "बाहरी साइट खोलें")}
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                    )}
+                  </div>
+                )}
+              </ErrorBoundary>
             </div>
           </div>
         </div>

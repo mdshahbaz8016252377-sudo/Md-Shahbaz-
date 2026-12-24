@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Download, ExternalLink, ShieldCheck, X } from "lucide-react";
 import type { Language, SiteSetting } from "../types";
-import { formatINR, getSettingValue, pick, safeAssetOrHttpUrl, safeUpiHref } from "../lib/format";
+import { formatINR, getSettingValue, isSettingEnabled, pick, safeAssetOrHttpUrl, safeUpiHref } from "../lib/format";
 
 interface UpiPaymentModalProps {
   lang: Language;
@@ -24,25 +24,31 @@ export function UpiPaymentModal({
   onMessage,
 }: UpiPaymentModalProps) {
   const [copiedUpi, setCopiedUpi] = useState(false);
+  const [qrFailed, setQrFailed] = useState(false);
   const upiId = getSettingValue(settings, "upi_id", lang, "8016252377@ybl");
   const brandName = getSettingValue(settings, "brand_name", lang, "SHAHBAZ TECH LABS");
-  const ownerName = getSettingValue(settings, "owner_name", lang, "MD SHAHBAZ");
+  const upiEnabled = isSettingEnabled(settings, "upi_enabled", true);
+  const upiInstructions = getSettingValue(settings, "upi_instructions", lang, "");
 
   const qrSetting = settings.find((s) => s.key === "upi_qr_image");
   const qrRaw = qrSetting ? qrSetting.valueEn.trim() : "";
   const qrImage = qrRaw ? safeAssetOrHttpUrl(qrRaw) : null;
 
+  useEffect(() => {
+    setQrFailed(false);
+  }, [qrImage]);
+
   const refNote = invoiceNumber
     ? `Invoice #${invoiceNumber} — ${brandName}`
     : `Payment to ${brandName}`;
 
-  const upiLink = safeUpiHref(upiId, amountInr, ownerName, refNote);
+  const upiLink = safeUpiHref(upiId, amountInr, brandName, refNote, invoiceNumber);
 
   const fallbackQrDataUrl = `https://api.qrserver.com/v1/create-qr-code/?size=260x260&data=${encodeURIComponent(
-    upiLink || `upi://pay?pa=${upiId}&pn=${encodeURIComponent(ownerName)}&am=${amountInr}&cu=INR&tn=${encodeURIComponent(refNote)}`
+    upiLink || `upi://pay?pa=${upiId}&pn=${encodeURIComponent(brandName)}&am=${amountInr}&cu=INR&tn=${encodeURIComponent(refNote)}`
   )}`;
 
-  const activeQrSrc = qrImage || fallbackQrDataUrl;
+  const activeQrSrc = qrImage && !qrFailed ? qrImage : fallbackQrDataUrl;
 
   return (
     <div
@@ -77,6 +83,7 @@ export function UpiPaymentModal({
               src={activeQrSrc}
               alt="UPI QR Code"
               referrerPolicy="no-referrer"
+              onError={() => setQrFailed(true)}
               className="h-full w-full object-contain"
             />
           </div>
@@ -126,7 +133,7 @@ export function UpiPaymentModal({
         </div>
 
         <div className="grid gap-2.5 sm:grid-cols-2">
-          {upiLink ? (
+          {upiEnabled && upiLink ? (
             <a
               href={upiLink}
               className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#00D4FF] px-4 py-2.5 text-xs font-bold text-[#05050A] hover:opacity-90"
@@ -139,7 +146,7 @@ export function UpiPaymentModal({
               disabled
               className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-white/10 px-4 py-2.5 text-xs text-[#98A0B8] opacity-50"
             >
-              UPI Link Unavailable
+              {upiEnabled ? "UPI Link Unavailable" : pick(lang, "UPI Paused", "UPI बंद")}
             </button>
           )}
 
@@ -156,11 +163,12 @@ export function UpiPaymentModal({
         </div>
 
         <p className="text-center text-[11px] text-[#98A0B8]">
-          {pick(
-            lang,
-            "After completing payment in your UPI app, submit the UTR / Transaction Reference in your client dashboard so our team can verify and mark your invoice as Paid.",
-            "UPI ऐप से भुगतान करने के बाद, अपने डैशबोर्ड में UTR नंबर जमा करें ताकि हमारी टीम आपके चालान का सत्यापन कर सके।"
-          )}
+          {upiInstructions ||
+            pick(
+              lang,
+              "After completing payment in your UPI app, submit the UTR / Transaction Reference in your client dashboard so our team can verify and mark your invoice as Paid.",
+              "UPI ऐप से भुगतान करने के बाद, अपने डैशबोर्ड में UTR नंबर जमा करें ताकि हमारी टीम आपके चालान का सत्यापन कर सके।"
+            )}
         </p>
       </div>
     </div>

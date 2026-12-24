@@ -3,6 +3,8 @@ import express, { type Request, type Response, type NextFunction } from "express
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
+import dns from "node:dns/promises";
+import net from "node:net";
 import { z } from "zod";
 import { GoogleGenAI } from "@google/genai";
 import {
@@ -27,11 +29,27 @@ import {
   addNotification,
   isSafeHttpUrl,
   isSafeAssetOrHttpUrl,
+  isSafeVideoUrl,
+  type DatabaseSchema,
   type StoredUser,
 } from "./server/store.ts";
 import { createConceptDemoPortfolioItems } from "./src/demos/demoRegistry.ts";
-import { createInitialSettings } from "./server/seedData.ts";
+import {
+  createInitialSettings,
+  createInitialPages,
+  createInitialTheme,
+} from "./server/seedData.ts";
 import type {
+  CmsDraftState,
+  CmsDraftStatus,
+  CmsPage,
+  CmsRevision,
+  CmsRevisionSnapshot,
+  CmsSection,
+  MediaAssetRecord,
+  PageSeoSettings,
+  ServerBackupInfo,
+  ThemeConfig,
   EnquiryStatus,
   ProjectStatus,
   MilestoneStatus,
@@ -39,6 +57,14 @@ import type {
   InvoiceRecord,
   PaymentRecord,
   PaymentMethod,
+  OfferRecord,
+  CouponRecord,
+  TestimonialRecord,
+  BlogPostRecord,
+  NavMenuItem,
+  FooterConfig,
+  ServiceItem,
+  PricingPlan,
 } from "./src/types.ts";
 
 function enrichInvoice(inv: InvoiceRecord, allPayments: PaymentRecord[]): InvoiceRecord {
@@ -88,7 +114,7 @@ const app = express();
 const PORT = 3000;
 
 app.disable("x-powered-by");
-app.use(express.json({ limit: "10mb" }));
+app.use(express.json({ limit: "18mb" }));
 
 // Minimal security headers suitable for iframe previews (no X-Frame-Options).
 app.use((_req: Request, res: Response, next: NextFunction) => {
@@ -99,11 +125,383 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
 
 const PUBLIC_UPLOADS_DIR = path.resolve(process.cwd(), "public/uploads");
 const PUBLIC_ASSETS_DIR = path.resolve(process.cwd(), "public/assets");
+const PUBLIC_AISTUDIO_DIR = path.resolve(process.cwd(), "public/assets/aistudio");
+const BACKUPS_DIR = path.resolve(process.cwd(), "data/backups");
+const PROJECT_FILES_DIR = path.resolve(process.cwd(), "data/project-files");
 if (!fs.existsSync(PUBLIC_UPLOADS_DIR)) {
   fs.mkdirSync(PUBLIC_UPLOADS_DIR, { recursive: true });
 }
+if (!fs.existsSync(BACKUPS_DIR)) {
+  fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+}
+if (!fs.existsSync(PROJECT_FILES_DIR)) {
+  fs.mkdirSync(PROJECT_FILES_DIR, { recursive: true });
+}
 app.use("/uploads", express.static(PUBLIC_UPLOADS_DIR));
+app.use("/uploads", (_req: Request, res: Response) => {
+  res.status(404).json({ error: "Asset not found." });
+});
 app.use("/assets", express.static(PUBLIC_ASSETS_DIR));
+app.use("/assets", (_req: Request, res: Response) => {
+  res.status(404).json({ error: "Asset not found." });
+});
+
+// Phase 4 CMS Helpers (path containment, snapshots, media catalog, backups)
+const MAX_CMS_REVISIONS = 40;
+const RESERVED_PAGE_SLUGS = new Set([
+  "home",
+  "services",
+  "portfolio",
+  "project",
+  "project-vault",
+  "pricing",
+  "about",
+  "contact",
+  "portal",
+  "client",
+  "admin",
+  "payment",
+  "pay",
+  "upi",
+  "blog",
+  "api",
+  "assets",
+  "uploads",
+]);
+const ALLOWED_THEME_FONTS = new Set([
+  "Plus Jakarta Sans",
+  "Manrope",
+  "Inter",
+  "Poppins",
+  "Space Grotesk",
+  "Outfit",
+  "Montserrat",
+  "DM Sans",
+  "Noto Sans Devanagari",
+]);
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function resolveSafeChildPath(baseDir: string, rawFilename: string): string | null {
+  if (!rawFilename || rawFilename.includes("\0")) return null;
+  if (rawFilename.includes("/") || rawFilename.includes("\\") || rawFilename.includes("..")) {
+    return null;
+  }
+  const resolvedBase = path.resolve(baseDir);
+  const candidate = path.resolve(resolvedBase, rawFilename);
+  if (!candidate.startsWith(resolvedBase + path.sep)) return null;
+  return candidate;
+}
+
+function buildDraftStatus(db: DatabaseSchema): CmsDraftStatus {
+  return {
+    hasUnpublishedChanges: Boolean(db.cmsDraft),
+    draftUpdatedAt: db.cmsDraft?.updatedAt || null,
+    draftUpdatedBy: db.cmsDraft?.updatedBy || null,
+    publishedAt: db.cmsPublishedAt || null,
+  };
+}
+
+function cloneSnapshot(db: DatabaseSchema, source: "live" | "draft" = "live"): CmsRevisionSnapshot {
+  if (source === "draft" && db.cmsDraft) {
+    return {
+      sections: JSON.parse(JSON.stringify(db.cmsDraft.sections)) as CmsSection[],
+      pages: JSON.parse(JSON.stringify(db.cmsDraft.pages)) as CmsPage[],
+      theme: JSON.parse(JSON.stringify(db.cmsDraft.theme)) as ThemeConfig,
+      navigation: JSON.parse(JSON.stringify(db.cmsDraft.navigation ?? db.navigation)) as NavMenuItem[],
+      footer: JSON.parse(JSON.stringify(db.cmsDraft.footer ?? db.footer)) as FooterConfig,
+      offers: JSON.parse(JSON.stringify(db.cmsDraft.offers ?? db.offers)) as OfferRecord[],
+      coupons: JSON.parse(JSON.stringify(db.cmsDraft.coupons ?? db.coupons)) as CouponRecord[],
+      testimonials: JSON.parse(
+        JSON.stringify(db.cmsDraft.testimonials ?? db.testimonials)
+      ) as TestimonialRecord[],
+      blogPosts: JSON.parse(JSON.stringify(db.cmsDraft.blogPosts ?? db.blogPosts)) as BlogPostRecord[],
+      services: JSON.parse(JSON.stringify(db.cmsDraft.services ?? db.services)) as ServiceItem[],
+      pricingPlans: JSON.parse(
+        JSON.stringify(db.cmsDraft.pricingPlans ?? db.pricingPlans)
+      ) as PricingPlan[],
+    };
+  }
+  return {
+    sections: JSON.parse(JSON.stringify(db.sections)) as CmsSection[],
+    pages: JSON.parse(JSON.stringify(db.pages)) as CmsPage[],
+    theme: JSON.parse(JSON.stringify(db.theme)) as ThemeConfig,
+    navigation: JSON.parse(JSON.stringify(db.navigation)) as NavMenuItem[],
+    footer: JSON.parse(JSON.stringify(db.footer)) as FooterConfig,
+    offers: JSON.parse(JSON.stringify(db.offers)) as OfferRecord[],
+    coupons: JSON.parse(JSON.stringify(db.coupons)) as CouponRecord[],
+    testimonials: JSON.parse(JSON.stringify(db.testimonials)) as TestimonialRecord[],
+    blogPosts: JSON.parse(JSON.stringify(db.blogPosts)) as BlogPostRecord[],
+    services: JSON.parse(JSON.stringify(db.services)) as ServiceItem[],
+    pricingPlans: JSON.parse(JSON.stringify(db.pricingPlans)) as PricingPlan[],
+  };
+}
+
+function ensureDraftState(db: DatabaseSchema, actorName: string): CmsDraftState {
+  if (!db.cmsDraft) {
+    const snap = cloneSnapshot(db, "live");
+    db.cmsDraft = {
+      sections: snap.sections,
+      pages: snap.pages,
+      theme: snap.theme,
+      navigation: snap.navigation,
+      footer: snap.footer,
+      offers: snap.offers,
+      coupons: snap.coupons,
+      testimonials: snap.testimonials,
+      blogPosts: snap.blogPosts,
+      services: snap.services,
+      pricingPlans: snap.pricingPlans,
+      updatedBy: actorName,
+      updatedAt: new Date().toISOString(),
+    };
+  } else {
+    if (!db.cmsDraft.navigation) {
+      db.cmsDraft.navigation = JSON.parse(JSON.stringify(db.navigation)) as NavMenuItem[];
+    }
+    if (!db.cmsDraft.footer) {
+      db.cmsDraft.footer = JSON.parse(JSON.stringify(db.footer)) as FooterConfig;
+    }
+    if (!db.cmsDraft.offers) {
+      db.cmsDraft.offers = JSON.parse(JSON.stringify(db.offers)) as OfferRecord[];
+    }
+    if (!db.cmsDraft.coupons) {
+      db.cmsDraft.coupons = JSON.parse(JSON.stringify(db.coupons)) as CouponRecord[];
+    }
+    if (!db.cmsDraft.testimonials) {
+      db.cmsDraft.testimonials = JSON.parse(JSON.stringify(db.testimonials)) as TestimonialRecord[];
+    }
+    if (!db.cmsDraft.blogPosts) {
+      db.cmsDraft.blogPosts = JSON.parse(JSON.stringify(db.blogPosts)) as BlogPostRecord[];
+    }
+    if (!db.cmsDraft.services) {
+      db.cmsDraft.services = JSON.parse(JSON.stringify(db.services)) as ServiceItem[];
+    }
+    if (!db.cmsDraft.pricingPlans) {
+      db.cmsDraft.pricingPlans = JSON.parse(JSON.stringify(db.pricingPlans)) as PricingPlan[];
+    }
+  }
+  return db.cmsDraft;
+}
+
+function touchDraft(db: DatabaseSchema, actorName: string, ts = new Date().toISOString()): void {
+  if (db.cmsDraft) {
+    db.cmsDraft.updatedAt = ts;
+    db.cmsDraft.updatedBy = actorName;
+  }
+}
+
+function pushCmsRevision(
+  db: DatabaseSchema,
+  actorName: string,
+  label: string,
+  summary: string,
+  snapshot?: CmsRevisionSnapshot
+): CmsRevision {
+  const entry: CmsRevision = {
+    id: makeId("rev"),
+    label: label.slice(0, 120),
+    summary: summary.slice(0, 260),
+    actorName,
+    createdAt: new Date().toISOString(),
+    snapshot: snapshot || cloneSnapshot(db, "live"),
+  };
+  db.cmsRevisions.unshift(entry);
+  if (db.cmsRevisions.length > MAX_CMS_REVISIONS) {
+    db.cmsRevisions = db.cmsRevisions.slice(0, MAX_CMS_REVISIONS);
+  }
+  if (!snapshot) {
+    // New live edit starts a fresh undo branch; clear redo stack
+    db.cmsRedoStack = [];
+  }
+  return entry;
+}
+
+function stripRevisionSnapshots(revs: CmsRevision[]): Array<Omit<CmsRevision, "snapshot">> {
+  return revs.map(({ snapshot: _snap, ...meta }) => {
+    void _snap;
+    return meta;
+  });
+}
+
+function mimeFromExt(filename: string): string {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".mp4")) return "video/mp4";
+  if (lower.endsWith(".webm")) return "video/webm";
+  if (lower.endsWith(".ogg")) return "video/ogg";
+  return "application/octet-stream";
+}
+
+function listMediaLibrary(db: DatabaseSchema): MediaAssetRecord[] {
+  const metaByUrl = new Map<string, MediaAssetRecord>();
+  for (const m of db.mediaAssets) {
+    metaByUrl.set(m.url, m);
+  }
+
+  const results: MediaAssetRecord[] = [];
+  const seenUrls = new Set<string>();
+
+  // 1. Uploaded images & videos in public/uploads/
+  if (fs.existsSync(PUBLIC_UPLOADS_DIR)) {
+    const files = fs.readdirSync(PUBLIC_UPLOADS_DIR);
+    for (const filename of files) {
+      const isImg = /\.(png|jpe?g|webp)$/i.test(filename);
+      const isVid = /\.(mp4|webm|ogg)$/i.test(filename);
+      if (!isImg && !isVid) continue;
+      const fullPath = resolveSafeChildPath(PUBLIC_UPLOADS_DIR, filename);
+      if (!fullPath || !fs.existsSync(fullPath)) continue;
+      const stat = fs.statSync(fullPath);
+      if (!stat.isFile()) continue;
+      const url = `/uploads/${filename}`;
+      seenUrls.add(url);
+      const existing = metaByUrl.get(url);
+      if (existing) {
+        results.push({
+          ...existing,
+          mediaKind: isVid ? "video" : "image",
+          folder: existing.folder || (isVid ? "Videos" : "General"),
+          sizeBytes: stat.size,
+          isProtected: false,
+        });
+      } else {
+        results.push({
+          id: `med_${Buffer.from(filename).toString("hex").slice(0, 12)}`,
+          filename,
+          url,
+          label: filename.replace(/\.(png|jpe?g|webp|mp4|webm|ogg)$/i, "").replace(/[_-]+/g, " "),
+          altText: "",
+          tag: isVid ? "video" : "general",
+          mediaKind: isVid ? "video" : "image",
+          folder: isVid ? "Videos" : "General",
+          mimeType: mimeFromExt(filename),
+          sizeBytes: stat.size,
+          isProtected: false,
+          createdAt: stat.birthtime.toISOString(),
+        });
+      }
+    }
+  }
+
+  // 2. Protected brand assets in public/assets/aistudio/
+  const brandMeta: Record<string, { label: string; altText: string }> = {
+    "IMG_20261223_213523_c17af352.jpg": {
+      label: "Official MS Brand Logo",
+      altText: "SHAHBAZ TECH LABS official MS logo",
+    },
+    "file_00000000184881f48ae204b19038c63e_7f894882.png": {
+      label: "Founder Profile Photo (MD SHAHBAZ)",
+      altText: "MD SHAHBAZ, Founder & CEO of SHAHBAZ TECH LABS",
+    },
+    "MY_QR_PAGE_AccountQRCodeState_Bank_of_India_-_2259_LIGHT_THEME_97893562.png": {
+      label: "Official UPI QR Code (SBI)",
+      altText: "SHAHBAZ TECH LABS official UPI payment QR code",
+    },
+  };
+  if (fs.existsSync(PUBLIC_AISTUDIO_DIR)) {
+    const files = fs.readdirSync(PUBLIC_AISTUDIO_DIR);
+    for (const filename of files) {
+      if (!/\.(png|jpe?g|webp)$/i.test(filename)) continue;
+      const fullPath = resolveSafeChildPath(PUBLIC_AISTUDIO_DIR, filename);
+      if (!fullPath || !fs.existsSync(fullPath)) continue;
+      const stat = fs.statSync(fullPath);
+      if (!stat.isFile()) continue;
+      const url = `/assets/aistudio/${filename}`;
+      if (seenUrls.has(url)) continue;
+      const existing = metaByUrl.get(url);
+      const bm = brandMeta[filename];
+      results.push({
+        id: existing?.id || `brand_${Buffer.from(filename).toString("hex").slice(0, 12)}`,
+        filename,
+        url,
+        label: existing?.label || bm?.label || filename,
+        altText: existing?.altText || bm?.altText || "",
+        tag: existing?.tag || "brand",
+        mediaKind: "image",
+        folder: existing?.folder || "Brand Assets",
+        mimeType: mimeFromExt(filename),
+        sizeBytes: stat.size,
+        isProtected: true,
+        createdAt: existing?.createdAt || stat.birthtime.toISOString(),
+      });
+    }
+  }
+
+  return results.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+function buildSanitizedBackupPayload(db: DatabaseSchema, exportedBy: string) {
+  return {
+    schemaVersion: 2,
+    exportedAt: new Date().toISOString(),
+    exportedBy,
+    brand: "SHAHBAZ TECH LABS",
+    users: db.users.map(toPublicUser),
+    settings: db.settings,
+    sections: db.sections,
+    pages: db.pages,
+    theme: db.theme,
+    mediaAssets: db.mediaAssets,
+    cmsRevisions: db.cmsRevisions.slice(0, 20),
+    cmsPublishedAt: db.cmsPublishedAt,
+    navigation: db.navigation,
+    footer: db.footer,
+    offers: db.offers,
+    coupons: db.coupons,
+    testimonials: db.testimonials,
+    blogPosts: db.blogPosts,
+    services: db.services,
+    pricingPlans: db.pricingPlans,
+    portfolio: db.portfolio,
+    enquiries: db.enquiries,
+    projects: db.projects,
+    invoices: db.invoices,
+    payments: db.payments,
+    chatbotKb: db.chatbotKb,
+    notifications: db.notifications,
+    auditLogs: db.auditLogs,
+    invoiceSeq: db.invoiceSeq,
+  };
+}
+
+function listServerBackups(): ServerBackupInfo[] {
+  if (!fs.existsSync(BACKUPS_DIR)) return [];
+  const entries: ServerBackupInfo[] = [];
+  for (const filename of fs.readdirSync(BACKUPS_DIR)) {
+    if (!/^[a-zA-Z0-9._-]+\.json$/.test(filename)) continue;
+    const full = resolveSafeChildPath(BACKUPS_DIR, filename);
+    if (!full || !fs.existsSync(full)) continue;
+    const stat = fs.statSync(full);
+    if (!stat.isFile()) continue;
+    entries.push({
+      filename,
+      sizeBytes: stat.size,
+      createdAt: stat.mtime.toISOString(),
+    });
+  }
+  return entries.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+function writeServerBackupFile(db: DatabaseSchema, exportedBy: string, prefix = "db.backup"): ServerBackupInfo {
+  if (!fs.existsSync(BACKUPS_DIR)) {
+    fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+  }
+  const stamp = new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 14);
+  const safePrefix = prefix.replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 24) || "db.backup";
+  const filename = `${safePrefix}.${stamp}_${crypto.randomBytes(2).toString("hex")}.json`;
+  const target = resolveSafeChildPath(BACKUPS_DIR, filename);
+  if (!target) {
+    throw new Error("Invalid backup path.");
+  }
+  const payload = JSON.stringify(buildSanitizedBackupPayload(db, exportedBy), null, 2);
+  fs.writeFileSync(target, payload, "utf8");
+  return {
+    filename,
+    sizeBytes: Buffer.byteLength(payload, "utf8"),
+    createdAt: new Date().toISOString(),
+  };
+}
 
 // Simple sliding-window rate limiter (in-memory, zero external dependency).
 const rateBuckets = new Map<string, number[]>();
@@ -209,17 +607,43 @@ app.get("/api/health", (_req: Request, res: Response) => {
 app.get("/api/public/bootstrap", (_req: Request, res: Response) => {
   const db = loadDb();
   const hasAdmin = db.users.some((u) => u.role === "ADMIN");
+  const publishedPages = [...db.pages]
+    .filter((p) => p.status === "PUBLISHED")
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+  const seoByPage: Record<string, PageSeoSettings> = {};
+  for (const p of publishedPages) {
+    seoByPage[p.slug] = p.seo;
+  }
   res.json({
     settings: db.settings,
     sections: [...db.sections].sort((a, b) => a.sortOrder - b.sortOrder),
+    pages: publishedPages,
+    theme: db.theme,
+    seoByPage,
+    cmsPublishedAt: db.cmsPublishedAt,
     services: [...db.services].filter((s) => s.isActive).sort((a, b) => a.sortOrder - b.sortOrder),
     pricingPlans: [...db.pricingPlans]
       .filter((p) => p.isActive)
       .sort((a, b) => a.sortOrder - b.sortOrder),
     portfolio: [...db.portfolio]
-      .filter((p) => p.isPublished)
-      .sort((a, b) => a.sortOrder - b.sortOrder),
+      .filter((p) => p.isPublished && (!p.projectStatus || p.projectStatus === "PUBLISHED"))
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((p) => ({
+        ...p,
+        priceInr: p.showPricePublicly ? p.priceInr : undefined,
+        paymentStatus: undefined,
+        projectFiles: undefined,
+      })),
     chatbotKb: db.chatbotKb.filter((k) => k.isActive),
+    offers: db.offers.filter((o) => o.isActive),
+    testimonials: [...db.testimonials]
+      .filter((t) => t.isPublished)
+      .sort((a, b) => a.sortOrder - b.sortOrder),
+    blogPosts: [...db.blogPosts]
+      .filter((b) => b.status === "PUBLISHED")
+      .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt)),
+    navigation: [...db.navigation].sort((a, b) => a.sortOrder - b.sortOrder),
+    footer: db.footer,
     authStatus: {
       hasAdmin,
       envAdminConfigured: Boolean(getEnvAdminPasscode()),
@@ -227,6 +651,61 @@ app.get("/api/public/bootstrap", (_req: Request, res: Response) => {
     },
   });
 });
+
+// Public read-only coupon validator (never exposes disabled or full coupon lists)
+app.post(
+  "/api/public/validate-coupon",
+  rateLimit("coupon", 25, 60_000),
+  (req: Request, res: Response) => {
+    const schema = z.object({
+      code: z.string().trim().min(2).max(40),
+      orderAmountInr: z.number().min(0).max(50_000_000),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Enter a valid coupon code and order amount." });
+      return;
+    }
+    const db = loadDb();
+    const codeUpper = parsed.data.code.toUpperCase();
+    const coupon = db.coupons.find((c) => c.code.toUpperCase() === codeUpper);
+    if (!coupon || !coupon.isActive) {
+      res.status(404).json({ valid: false, error: "Invalid or inactive coupon code." });
+      return;
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    if (coupon.expiresAt && today > coupon.expiresAt) {
+      res.status(400).json({ valid: false, error: "This coupon code has expired." });
+      return;
+    }
+    if (coupon.maxUses > 0 && coupon.usedCount >= coupon.maxUses) {
+      res.status(400).json({ valid: false, error: "This coupon has reached its usage limit." });
+      return;
+    }
+    if (parsed.data.orderAmountInr < coupon.minOrderInr) {
+      res.status(400).json({
+        valid: false,
+        error: `Minimum order value for ${coupon.code} is ₹${coupon.minOrderInr.toLocaleString("en-IN")}.`,
+      });
+      return;
+    }
+    const orderAmt = Math.round(parsed.data.orderAmountInr);
+    const discountInr =
+      coupon.discountType === "PERCENTAGE"
+        ? Math.min(orderAmt, Math.round((orderAmt * Math.min(95, coupon.discountValue)) / 100))
+        : Math.min(orderAmt, Math.round(coupon.discountValue));
+    res.json({
+      valid: true,
+      code: coupon.code,
+      discountType: coupon.discountType,
+      discountValue: coupon.discountValue,
+      discountInr,
+      finalAmountInr: Math.max(0, orderAmt - discountInr),
+      descriptionEn: coupon.descriptionEn,
+      descriptionHi: coupon.descriptionHi,
+    });
+  }
+);
 
 // ---------- Authentication & First-Run Admin Claim ----------
 
@@ -931,6 +1410,44 @@ app.get("/api/admin/overview", requireAdmin, (req: AuthedRequest, res: Response)
     })),
     settings: db.settings,
     sections: [...db.sections].sort((a, b) => a.sortOrder - b.sortOrder),
+    pages: [...db.pages].sort((a, b) => a.sortOrder - b.sortOrder),
+    theme: db.theme,
+    mediaAssets: listMediaLibrary(db),
+    revisions: stripRevisionSnapshots(db.cmsRevisions),
+    redoCount: db.cmsRedoStack.length,
+    canRedo: db.cmsRedoStack.length > 0,
+    draftStatus: buildDraftStatus(db),
+    draftSections: db.cmsDraft ? [...db.cmsDraft.sections].sort((a, b) => a.sortOrder - b.sortOrder) : null,
+    draftPages: db.cmsDraft ? [...db.cmsDraft.pages].sort((a, b) => a.sortOrder - b.sortOrder) : null,
+    draftTheme: db.cmsDraft ? db.cmsDraft.theme : null,
+    draftNavigation: db.cmsDraft
+      ? [...(db.cmsDraft.navigation ?? db.navigation)].sort((a, b) => a.sortOrder - b.sortOrder)
+      : null,
+    draftFooter: db.cmsDraft ? (db.cmsDraft.footer ?? db.footer) : null,
+    draftOffers: db.cmsDraft ? (db.cmsDraft.offers ?? db.offers) : null,
+    draftCoupons: db.cmsDraft ? (db.cmsDraft.coupons ?? db.coupons) : null,
+    draftTestimonials: db.cmsDraft
+      ? [...(db.cmsDraft.testimonials ?? db.testimonials)].sort((a, b) => a.sortOrder - b.sortOrder)
+      : null,
+    draftBlogPosts: db.cmsDraft
+      ? [...(db.cmsDraft.blogPosts ?? db.blogPosts)].sort((a, b) =>
+          b.publishedAt.localeCompare(a.publishedAt)
+        )
+      : null,
+    draftServices: db.cmsDraft
+      ? [...(db.cmsDraft.services ?? db.services)].sort((a, b) => a.sortOrder - b.sortOrder)
+      : null,
+    draftPricingPlans: db.cmsDraft
+      ? [...(db.cmsDraft.pricingPlans ?? db.pricingPlans)].sort((a, b) => a.sortOrder - b.sortOrder)
+      : null,
+    backups: listServerBackups(),
+    cmsPublishedAt: db.cmsPublishedAt,
+    navigation: [...db.navigation].sort((a, b) => a.sortOrder - b.sortOrder),
+    footer: db.footer,
+    offers: db.offers,
+    coupons: db.coupons,
+    testimonials: [...db.testimonials].sort((a, b) => a.sortOrder - b.sortOrder),
+    blogPosts: [...db.blogPosts].sort((a, b) => b.publishedAt.localeCompare(a.publishedAt)),
     services: [...db.services].sort((a, b) => a.sortOrder - b.sortOrder),
     pricingPlans: [...db.pricingPlans].sort((a, b) => a.sortOrder - b.sortOrder),
     portfolio: [...db.portfolio].sort((a, b) => a.sortOrder - b.sortOrder),
@@ -1043,11 +1560,48 @@ app.post("/api/admin/users/:id/reset-token", requireAdmin, (req: AuthedRequest, 
   });
 });
 
-// Admin: Upload Image (Founder photo / profile image / custom thumbnail)
+// Admin: Upload Image (Founder photo / profile image / media library / custom thumbnail)
+const MEDIA_TAG_ENUM = z.enum([
+  "brand",
+  "banner",
+  "section",
+  "portfolio",
+  "seo",
+  "offers",
+  "blog",
+  "testimonials",
+  "video",
+  "general",
+]);
+
 const uploadImageSchema = z.object({
   dataUrl: z.string().min(32).max(8_000_000),
-  label: z.string().trim().max(40).optional().default("profile"),
+  label: z.string().trim().max(80).optional().default("media"),
+  altText: z.string().trim().max(240).optional().default(""),
+  tag: MEDIA_TAG_ENUM.optional().default("general"),
+  folder: z.string().trim().max(50).optional().default("General"),
 });
+
+const uploadVideoSchema = z.object({
+  dataUrl: z.string().min(32).max(17_000_000),
+  label: z.string().trim().max(80).optional().default("video"),
+  altText: z.string().trim().max(240).optional().default(""),
+  tag: MEDIA_TAG_ENUM.optional().default("video"),
+  folder: z.string().trim().max(50).optional().default("Videos"),
+});
+
+function detectVideoExtension(buf: Buffer): "mp4" | "webm" | "ogg" | null {
+  if (buf.length >= 12 && buf.toString("ascii", 4, 8) === "ftyp") {
+    return "mp4";
+  }
+  if (buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+    return "webm";
+  }
+  if (buf.length >= 4 && buf.toString("ascii", 0, 4) === "OggS") {
+    return "ogg";
+  }
+  return null;
+}
 
 function detectImageExtension(buf: Buffer): "png" | "jpg" | "webp" | null {
   if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
@@ -1101,14 +1655,14 @@ app.post(
       parsed.data.label
         .toLowerCase()
         .replace(/[^a-z0-9_-]/g, "")
-        .slice(0, 24) || "profile";
+        .slice(0, 24) || "media";
     const filename = `${safePrefix}_${Date.now()}_${crypto.randomBytes(4).toString("hex")}.${ext}`;
 
     if (!fs.existsSync(PUBLIC_UPLOADS_DIR)) {
       fs.mkdirSync(PUBLIC_UPLOADS_DIR, { recursive: true });
     }
-    const targetPath = path.resolve(PUBLIC_UPLOADS_DIR, filename);
-    if (!targetPath.startsWith(PUBLIC_UPLOADS_DIR + path.sep)) {
+    const targetPath = resolveSafeChildPath(PUBLIC_UPLOADS_DIR, filename);
+    if (!targetPath) {
       res.status(400).json({ error: "Invalid destination filename." });
       return;
     }
@@ -1116,18 +1670,383 @@ app.post(
     fs.writeFileSync(targetPath, buf);
     const url = `/uploads/${filename}`;
     const db = loadDb();
+    const asset: MediaAssetRecord = {
+      id: makeId("med"),
+      filename,
+      url,
+      label: parsed.data.label || filename,
+      altText: parsed.data.altText || "",
+      tag: parsed.data.tag,
+      mediaKind: "image",
+      folder: parsed.data.folder || "General",
+      mimeType: ext === "jpg" ? "image/jpeg" : `image/${ext}`,
+      sizeBytes: buf.length,
+      isProtected: false,
+      createdAt: new Date().toISOString(),
+    };
+    db.mediaAssets.unshift(asset);
     addAuditLog(db, req.authUser!.name, "UPLOAD_IMAGE", "MEDIA", filename, `Uploaded ${url}`);
     saveDb(db);
 
-    res.status(201).json({ ok: true, url });
+    res.status(201).json({ ok: true, url, asset });
   }
 );
+
+// Admin: Upload Video (MP4 / WebM / OGG, up to 12 MB, header validated)
+app.post(
+  "/api/admin/upload-video",
+  requireAdmin,
+  rateLimit("upload_video", 15, 60_000),
+  (req: AuthedRequest, res: Response) => {
+    const parsed = uploadVideoSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Provide a valid video payload (max 12 MB)." });
+      return;
+    }
+    const match = /^data:video\/(?:mp4|webm|ogg);base64,([A-Za-z0-9+/=]+)$/i.exec(
+      parsed.data.dataUrl.trim()
+    );
+    if (!match) {
+      res.status(400).json({ error: "Only MP4, WebM, or OGG base64 videos are supported." });
+      return;
+    }
+    const buf = Buffer.from(match[1], "base64");
+    if (buf.length === 0 || buf.length > 12 * 1024 * 1024) {
+      res.status(400).json({ error: "Video must be under 12 MB." });
+      return;
+    }
+    const ext = detectVideoExtension(buf);
+    if (!ext) {
+      res.status(400).json({ error: "File contents do not match a valid MP4, WebM, or OGG video." });
+      return;
+    }
+    const safePrefix =
+      parsed.data.label
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, "")
+        .slice(0, 24) || "video";
+    const filename = `${safePrefix}_${Date.now()}_${crypto.randomBytes(4).toString("hex")}.${ext}`;
+    if (!fs.existsSync(PUBLIC_UPLOADS_DIR)) {
+      fs.mkdirSync(PUBLIC_UPLOADS_DIR, { recursive: true });
+    }
+    const targetPath = resolveSafeChildPath(PUBLIC_UPLOADS_DIR, filename);
+    if (!targetPath) {
+      res.status(400).json({ error: "Invalid destination filename." });
+      return;
+    }
+    fs.writeFileSync(targetPath, buf);
+    const url = `/uploads/${filename}`;
+    const db = loadDb();
+    const asset: MediaAssetRecord = {
+      id: makeId("vid"),
+      filename,
+      url,
+      label: parsed.data.label || filename,
+      altText: parsed.data.altText || "",
+      tag: parsed.data.tag || "video",
+      mediaKind: "video",
+      folder: parsed.data.folder || "Videos",
+      mimeType: `video/${ext}`,
+      sizeBytes: buf.length,
+      isProtected: false,
+      createdAt: new Date().toISOString(),
+    };
+    db.mediaAssets.unshift(asset);
+    addAuditLog(db, req.authUser!.name, "UPLOAD_VIDEO", "MEDIA", filename, `Uploaded video ${url}`);
+    saveDb(db);
+    res.status(201).json({ ok: true, url, asset });
+  }
+);
+
+// Admin: Upload Project Deliverable / ZIP / Documentation File (strictly private under data/project-files)
+const ALLOWED_PROJECT_FILE_EXTS = new Set(["zip", "pdf", "txt", "md", "csv", "json"]);
+const uploadProjectFileSchema = z.object({
+  dataUrl: z.string().min(20).max(17_000_000),
+  originalName: z.string().trim().min(1).max(160),
+});
+
+function validateProjectFilePayload(
+  buf: Buffer,
+  rawExt: string
+): { mimeType: string } | null {
+  const ext = rawExt.toLowerCase();
+  if (!ALLOWED_PROJECT_FILE_EXTS.has(ext)) return null;
+  if (ext === "zip") {
+    const isPk =
+      buf.length >= 4 &&
+      buf[0] === 0x50 &&
+      buf[1] === 0x4b &&
+      ((buf[2] === 0x03 && buf[3] === 0x04) || (buf[2] === 0x05 && buf[3] === 0x06));
+    return isPk ? { mimeType: "application/zip" } : null;
+  }
+  if (ext === "pdf") {
+    const isPdf = buf.length >= 4 && buf.toString("ascii", 0, 4) === "%PDF";
+    return isPdf ? { mimeType: "application/pdf" } : null;
+  }
+  // Text formats (.txt, .md, .csv, .json): forbid binary null bytes
+  if (buf.includes(0x00)) return null;
+  if (ext === "json") {
+    try {
+      JSON.parse(buf.toString("utf8"));
+      return { mimeType: "application/json" };
+    } catch {
+      return null;
+    }
+  }
+  if (ext === "csv") return { mimeType: "text/csv" };
+  if (ext === "md") return { mimeType: "text/markdown" };
+  return { mimeType: "text/plain" };
+}
+
+app.post(
+  "/api/admin/upload-project-file",
+  requireAdmin,
+  rateLimit("upload_project_file", 20, 60_000),
+  (req: AuthedRequest, res: Response) => {
+    const parsed = uploadProjectFileSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Provide a valid file payload (max 12 MB)." });
+      return;
+    }
+    const cleanOrig = path.basename(parsed.data.originalName).replace(/[^\w.\- ()]/g, "_");
+    const extMatch = /\.([a-zA-Z0-9]{1,8})$/.exec(cleanOrig);
+    const ext = extMatch ? extMatch[1].toLowerCase() : "";
+    if (!ALLOWED_PROJECT_FILE_EXTS.has(ext)) {
+      res.status(400).json({
+        error: "Allowed project deliverable formats: .zip, .pdf, .txt, .md, .csv, .json only.",
+      });
+      return;
+    }
+    const dataMatch = /^data:[a-zA-Z0-9/+.-]+;base64,([A-Za-z0-9+/=]+)$/.exec(
+      parsed.data.dataUrl.trim()
+    );
+    if (!dataMatch) {
+      res.status(400).json({ error: "Invalid base64 file encoding." });
+      return;
+    }
+    const buf = Buffer.from(dataMatch[1], "base64");
+    if (buf.length === 0 || buf.length > 12 * 1024 * 1024) {
+      res.status(400).json({ error: "Project file must be non-empty and under 12 MB." });
+      return;
+    }
+    const validated = validateProjectFilePayload(buf, ext);
+    if (!validated) {
+      res.status(400).json({
+        error: `File contents do not match a valid .${ext.toUpperCase()} document or archive.`,
+      });
+      return;
+    }
+    const stem = cleanOrig
+      .replace(/\.[^.]+$/, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, "-")
+      .replace(/-+/g, "-")
+      .slice(0, 36) || "project_file";
+    const filename = `${stem}_${Date.now()}_${crypto.randomBytes(4).toString("hex")}.${ext}`;
+    if (!fs.existsSync(PROJECT_FILES_DIR)) {
+      fs.mkdirSync(PROJECT_FILES_DIR, { recursive: true });
+    }
+    const targetPath = resolveSafeChildPath(PROJECT_FILES_DIR, filename);
+    if (!targetPath) {
+      res.status(400).json({ error: "Invalid destination filename." });
+      return;
+    }
+    fs.writeFileSync(targetPath, buf);
+    const fileRecord = {
+      id: makeId("pfile"),
+      filename,
+      originalName: cleanOrig,
+      mimeType: validated.mimeType,
+      sizeBytes: buf.length,
+      uploadedAt: new Date().toISOString(),
+    };
+    const db = loadDb();
+    addAuditLog(
+      db,
+      req.authUser!.name,
+      "UPLOAD_PROJECT_FILE",
+      "PORTFOLIO",
+      filename,
+      `Uploaded ${cleanOrig} (${buf.length} bytes)`
+    );
+    saveDb(db);
+    res.status(201).json({ ok: true, file: fileRecord });
+  }
+);
+
+app.get("/api/admin/project-files/:filename", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const safePath = resolveSafeChildPath(PROJECT_FILES_DIR, req.params.filename);
+  if (!safePath || !fs.existsSync(safePath)) {
+    res.status(404).json({ error: "Project file not found." });
+    return;
+  }
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.download(safePath, path.basename(safePath));
+});
+
+app.delete("/api/admin/project-files/:filename", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const safePath = resolveSafeChildPath(PROJECT_FILES_DIR, req.params.filename);
+  if (!safePath) {
+    res.status(400).json({ error: "Invalid project file name." });
+    return;
+  }
+  if (fs.existsSync(safePath)) {
+    try {
+      fs.unlinkSync(safePath);
+    } catch {
+      res.status(500).json({ error: "Could not delete project file from storage." });
+      return;
+    }
+  }
+  res.json({ ok: true });
+});
+
+// Admin: Replace uploaded image/video in place (protected assets blocked)
+app.put(
+  "/api/admin/media/:id/replace",
+  requireAdmin,
+  rateLimit("replace_media", 20, 60_000),
+  (req: AuthedRequest, res: Response) => {
+    const schema = z.object({
+      dataUrl: z.string().min(32).max(17_000_000),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Provide a valid image or video file." });
+      return;
+    }
+    const db = loadDb();
+    const library = listMediaLibrary(db);
+    const target = library.find((m) => m.id === req.params.id);
+    if (!target) {
+      res.status(404).json({ error: "Media asset not found." });
+      return;
+    }
+    if (target.isProtected || target.url.startsWith("/assets/aistudio/")) {
+      res.status(403).json({ error: "Official protected brand assets (logo, founder photo, UPI QR) cannot be replaced here." });
+      return;
+    }
+    const isVideo = target.mediaKind === "video" || /\.(mp4|webm|ogg)$/i.test(target.filename);
+    const raw = parsed.data.dataUrl.trim();
+    let buf: Buffer;
+    let ext: string | null = null;
+    if (isVideo) {
+      const m = /^data:video\/(?:mp4|webm|ogg);base64,([A-Za-z0-9+/=]+)$/i.exec(raw);
+      if (!m) {
+        res.status(400).json({ error: "Replace video with a valid MP4, WebM, or OGG file." });
+        return;
+      }
+      buf = Buffer.from(m[1], "base64");
+      if (buf.length === 0 || buf.length > 12 * 1024 * 1024) {
+        res.status(400).json({ error: "Replacement video must be under 12 MB." });
+        return;
+      }
+      ext = detectVideoExtension(buf);
+    } else {
+      const m = /^data:image\/(?:png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/i.exec(raw);
+      if (!m) {
+        res.status(400).json({ error: "Replace image with a valid PNG, JPG, or WEBP file." });
+        return;
+      }
+      buf = Buffer.from(m[1], "base64");
+      if (buf.length === 0 || buf.length > 5 * 1024 * 1024) {
+        res.status(400).json({ error: "Replacement image must be under 5 MB." });
+        return;
+      }
+      ext = detectImageExtension(buf);
+    }
+    if (!ext) {
+      res.status(400).json({ error: "File contents do not match the expected format." });
+      return;
+    }
+    const filePath = resolveSafeChildPath(PUBLIC_UPLOADS_DIR, target.filename);
+    if (!filePath) {
+      res.status(400).json({ error: "Invalid asset filename." });
+      return;
+    }
+    fs.writeFileSync(filePath, buf);
+    let stored = db.mediaAssets.find((m) => m.url === target.url);
+    if (!stored) {
+      stored = { ...target };
+      db.mediaAssets.unshift(stored);
+    }
+    stored.sizeBytes = buf.length;
+    addAuditLog(db, req.authUser!.name, "REPLACE_MEDIA", "MEDIA", target.filename, `Replaced file ${target.url}`);
+    saveDb(db);
+    res.json({ ok: true, asset: stored });
+  }
+);
+
+// Admin: Media Library CRUD
+app.get("/api/admin/media", requireAdmin, (_req: AuthedRequest, res: Response) => {
+  const db = loadDb();
+  res.json({ media: listMediaLibrary(db) });
+});
+
+app.patch("/api/admin/media/:id", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const schema = z.object({
+    label: z.string().trim().min(1).max(80).optional(),
+    altText: z.string().trim().max(240).optional(),
+    tag: MEDIA_TAG_ENUM.optional(),
+    folder: z.string().trim().min(1).max(50).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid media metadata." });
+    return;
+  }
+  const db = loadDb();
+  const library = listMediaLibrary(db);
+  const found = library.find((m) => m.id === req.params.id);
+  if (!found) {
+    res.status(404).json({ error: "Media asset not found." });
+    return;
+  }
+  let stored = db.mediaAssets.find((m) => m.url === found.url);
+  if (!stored) {
+    stored = { ...found };
+    db.mediaAssets.unshift(stored);
+  }
+  if (parsed.data.label !== undefined) stored.label = parsed.data.label;
+  if (parsed.data.altText !== undefined) stored.altText = parsed.data.altText;
+  if (parsed.data.tag !== undefined) stored.tag = parsed.data.tag;
+  if (parsed.data.folder !== undefined) stored.folder = parsed.data.folder;
+  addAuditLog(db, req.authUser!.name, "UPDATE_MEDIA", "MEDIA", stored.filename, `Updated metadata for ${stored.label}`);
+  saveDb(db);
+  res.json({ asset: stored });
+});
+
+app.delete("/api/admin/media/:id", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const db = loadDb();
+  const library = listMediaLibrary(db);
+  const target = library.find((m) => m.id === req.params.id);
+  if (!target) {
+    res.status(404).json({ error: "Media asset not found." });
+    return;
+  }
+  if (target.isProtected || target.url.startsWith("/assets/aistudio/")) {
+    res.status(403).json({ error: "Protected brand assets cannot be deleted." });
+    return;
+  }
+  const filePath = resolveSafeChildPath(PUBLIC_UPLOADS_DIR, target.filename);
+  if (!filePath) {
+    res.status(400).json({ error: "Invalid asset filename." });
+    return;
+  }
+  if (fs.existsSync(filePath)) {
+    fs.unlinkSync(filePath);
+  }
+  db.mediaAssets = db.mediaAssets.filter((m) => m.url !== target.url);
+  addAuditLog(db, req.authUser!.name, "DELETE_MEDIA", "MEDIA", target.filename, `Deleted uploaded file ${target.url}`);
+  saveDb(db);
+  res.json({ ok: true });
+});
 
 // Admin: Update Site Setting
 app.put("/api/admin/settings/:key", requireAdmin, (req: AuthedRequest, res: Response) => {
   const schema = z.object({
-    valueEn: z.string().max(2000),
-    valueHi: z.string().max(2000),
+    valueEn: z.string().max(10000),
+    valueHi: z.string().max(10000),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -1177,6 +2096,7 @@ const adminProfileSchema = z.object({
   phone: z.string().trim().max(30).default(""),
   whatsappNumber: z.string().trim().max(30).default(""),
   instagramUrl: z.string().trim().max(300).default(""),
+  linkedinUrl: z.string().trim().max(300).default(""),
   address: z.string().trim().max(500).default(""),
   mapsLocation: z.string().trim().max(300).default(""),
   summaryEn: z.string().trim().max(2000).default(""),
@@ -1195,6 +2115,7 @@ const PROFILE_SETTING_KEYS = new Set([
   "contact_phone",
   "whatsapp_number",
   "social_instagram",
+  "social_linkedin",
   "business_address",
   "maps_location",
   "founder_summary",
@@ -1212,6 +2133,10 @@ app.put("/api/admin/profile", requireAdmin, (req: AuthedRequest, res: Response) 
   const data = parsed.data;
   if (data.instagramUrl && !isSafeHttpUrl(data.instagramUrl)) {
     res.status(400).json({ error: "Instagram URL must start with http:// or https://." });
+    return;
+  }
+  if (data.linkedinUrl && !isSafeHttpUrl(data.linkedinUrl)) {
+    res.status(400).json({ error: "LinkedIn URL must start with http:// or https://." });
     return;
   }
   if (data.photoUrl && !isSafeAssetOrHttpUrl(data.photoUrl)) {
@@ -1269,6 +2194,7 @@ app.put("/api/admin/profile", requireAdmin, (req: AuthedRequest, res: Response) 
     applySetting("contact_phone", data.phone, true);
     applySetting("whatsapp_number", data.whatsappNumber, true);
     applySetting("social_instagram", data.instagramUrl, true);
+    applySetting("social_linkedin", data.linkedinUrl, true);
     applySetting("business_address", data.address, false);
     applySetting("maps_location", data.mapsLocation, true);
     applySetting("founder_summary", data.summaryEn, false);
@@ -1336,18 +2262,44 @@ app.post("/api/admin/profile/reset", requireAdmin, (req: AuthedRequest, res: Res
   res.json({ ok: true, user: toPublicUser(adminUser), settings: db.settings });
 });
 
-// Admin: Update any of the 29 CMS sections
+// Admin: CMS Sections CRUD, Media, Layout & Reordering (supports live & draft mode)
+const cmsLayoutVariantEnum = z.enum([
+  "default",
+  "split-left",
+  "split-right",
+  "centered",
+  "banner",
+  "card",
+]);
+
 const cmsSectionUpdateSchema = z.object({
-  sortOrder: z.number().int().min(1).max(200).optional(),
+  mode: z.enum(["live", "draft"]).optional().default("live"),
+  page: z.string().trim().min(1).max(60).optional(),
+  sortOrder: z.number().int().min(1).max(500).optional(),
   isVisible: z.boolean().optional(),
   titleEn: z.string().max(240),
   titleHi: z.string().max(240),
   subtitleEn: z.string().max(320),
   subtitleHi: z.string().max(320),
-  bodyEn: z.string().max(2500),
-  bodyHi: z.string().max(2500),
+  bodyEn: z.string().max(8000),
+  bodyHi: z.string().max(8000),
   ctaLabelEn: z.string().max(80),
   ctaLabelHi: z.string().max(80),
+  ctaUrl: z.string().trim().max(300).optional().default(""),
+  imageUrl: z.string().trim().max(500).optional().default(""),
+  bannerUrl: z.string().trim().max(500).optional().default(""),
+  videoUrl: z.string().trim().max(500).optional().default(""),
+  layoutVariant: cmsLayoutVariantEnum.optional().default("default"),
+  bgAccent: z.string().trim().max(20).optional().default(""),
+  bgColor: z.string().trim().max(20).optional().default(""),
+  padding: z.enum(["compact", "normal", "spacious"]).optional().default("normal"),
+  borderStyle: z.enum(["default", "glow", "none"]).optional().default("default"),
+  animation: z.enum(["none", "fade-up", "zoom-in", "slide-left"]).optional().default("none"),
+});
+
+const cmsSectionCreateSchema = cmsSectionUpdateSchema.extend({
+  page: z.string().trim().min(1).max(60).default("home"),
+  key: z.string().trim().max(80).optional(),
 });
 
 app.put("/api/admin/sections/:id", requireAdmin, (req: AuthedRequest, res: Response) => {
@@ -1356,12 +2308,36 @@ app.put("/api/admin/sections/:id", requireAdmin, (req: AuthedRequest, res: Respo
     res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid section content." });
     return;
   }
+  if (!isSafeAssetOrHttpUrl(parsed.data.imageUrl) || !isSafeAssetOrHttpUrl(parsed.data.bannerUrl)) {
+    res.status(400).json({ error: "Image and banner URLs must be safe http(s) or local upload paths." });
+    return;
+  }
+  if (!isSafeVideoUrl(parsed.data.videoUrl)) {
+    res.status(400).json({ error: "Video URL must be a valid http(s) or uploaded video path." });
+    return;
+  }
+  if (parsed.data.bgAccent && !HEX_COLOR_RE.test(parsed.data.bgAccent)) {
+    res.status(400).json({ error: "Accent color must be a 6-digit hex color (e.g. #00D4FF)." });
+    return;
+  }
+
   const db = loadDb();
-  const sec = db.sections.find((s) => s.id === req.params.id);
+  const isDraft = parsed.data.mode === "draft";
+  const targetList = isDraft ? ensureDraftState(db, req.authUser!.name).sections : db.sections;
+  const sec = targetList.find((s) => s.id === req.params.id);
   if (!sec) {
     res.status(404).json({ error: "Section not found." });
     return;
   }
+  if (!isDraft) {
+    pushCmsRevision(
+      db,
+      req.authUser!.name,
+      `Before editing section #${sec.sectionNumber}`,
+      `Auto-saved before updating "${sec.titleEn}"`
+    );
+  }
+  if (parsed.data.page) sec.page = parsed.data.page.toLowerCase().replace(/[^a-z0-9_-]/g, "");
   if (parsed.data.sortOrder !== undefined) sec.sortOrder = parsed.data.sortOrder;
   if (parsed.data.isVisible !== undefined) sec.isVisible = parsed.data.isVisible;
   sec.titleEn = parsed.data.titleEn;
@@ -1372,14 +2348,1591 @@ app.put("/api/admin/sections/:id", requireAdmin, (req: AuthedRequest, res: Respo
   sec.bodyHi = parsed.data.bodyHi;
   sec.ctaLabelEn = parsed.data.ctaLabelEn;
   sec.ctaLabelHi = parsed.data.ctaLabelHi;
+  sec.ctaUrl =
+    !parsed.data.ctaUrl ||
+    parsed.data.ctaUrl.startsWith("/") ||
+    isSafeHttpUrl(parsed.data.ctaUrl)
+      ? parsed.data.ctaUrl
+      : "";
+  sec.imageUrl = parsed.data.imageUrl;
+  sec.bannerUrl = parsed.data.bannerUrl;
+  sec.videoUrl = parsed.data.videoUrl;
+  sec.layoutVariant = parsed.data.layoutVariant;
+  sec.bgAccent = parsed.data.bgAccent;
+  sec.bgColor = parsed.data.bgColor && HEX_COLOR_RE.test(parsed.data.bgColor) ? parsed.data.bgColor : "";
+  sec.padding = parsed.data.padding;
+  sec.borderStyle = parsed.data.borderStyle;
+  sec.animation = parsed.data.animation;
   sec.updatedAt = new Date().toISOString();
-  addAuditLog(db, req.authUser!.name, "UPDATE_CMS_SECTION", "CMS_SECTION", sec.id, `Updated section #${sec.sectionNumber}`);
+
+  if (isDraft && db.cmsDraft) {
+    db.cmsDraft.updatedAt = sec.updatedAt;
+    db.cmsDraft.updatedBy = req.authUser!.name;
+  } else {
+    db.cmsPublishedAt = sec.updatedAt;
+  }
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_CMS_SECTION" : "UPDATE_CMS_SECTION",
+    "CMS_SECTION",
+    sec.id,
+    `${isDraft ? "Saved draft for" : "Updated"} section #${sec.sectionNumber}`
+  );
   saveDb(db);
-  res.json({ section: sec });
+  res.json({ section: sec, draftStatus: buildDraftStatus(db) });
 });
 
-// Admin: Services CRUD
+app.post("/api/admin/sections", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const parsed = cmsSectionCreateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid section payload." });
+    return;
+  }
+  if (!isSafeAssetOrHttpUrl(parsed.data.imageUrl) || !isSafeAssetOrHttpUrl(parsed.data.bannerUrl)) {
+    res.status(400).json({ error: "Image and banner URLs must be safe http(s) or local upload paths." });
+    return;
+  }
+  if (!isSafeVideoUrl(parsed.data.videoUrl)) {
+    res.status(400).json({ error: "Video URL must be a valid http(s) or uploaded video path." });
+    return;
+  }
+  if (parsed.data.bgAccent && !HEX_COLOR_RE.test(parsed.data.bgAccent)) {
+    res.status(400).json({ error: "Accent color must be a 6-digit hex color." });
+    return;
+  }
+
+  const db = loadDb();
+  const isDraft = parsed.data.mode === "draft";
+  const targetList = isDraft ? ensureDraftState(db, req.authUser!.name).sections : db.sections;
+  if (!isDraft) {
+    pushCmsRevision(db, req.authUser!.name, "Before adding section", `Auto-saved before adding "${parsed.data.titleEn}"`);
+  }
+  const maxNum = targetList.reduce((m, s) => Math.max(m, s.sectionNumber), 0);
+  const maxOrder = targetList.reduce((m, s) => Math.max(m, s.sortOrder), 0);
+  const safePage = parsed.data.page.toLowerCase().replace(/[^a-z0-9_-]/g, "") || "home";
+  const safeKey =
+    (parsed.data.key || parsed.data.titleEn || `section_${maxNum + 1}`)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_|_$/g, "")
+      .slice(0, 60) || `custom_sec_${maxNum + 1}`;
+  const ts = new Date().toISOString();
+  const created: CmsSection = {
+    id: makeId("sec"),
+    sectionNumber: maxNum + 1,
+    key: safeKey,
+    page: safePage,
+    sortOrder: parsed.data.sortOrder ?? maxOrder + 1,
+    isVisible: parsed.data.isVisible ?? true,
+    titleEn: parsed.data.titleEn || "New Section",
+    titleHi: parsed.data.titleHi || parsed.data.titleEn || "नया सेक्शन",
+    subtitleEn: parsed.data.subtitleEn || "",
+    subtitleHi: parsed.data.subtitleHi || "",
+    bodyEn: parsed.data.bodyEn || "",
+    bodyHi: parsed.data.bodyHi || "",
+    ctaLabelEn: parsed.data.ctaLabelEn || "",
+    ctaLabelHi: parsed.data.ctaLabelHi || "",
+    ctaUrl:
+      !parsed.data.ctaUrl ||
+      parsed.data.ctaUrl.startsWith("/") ||
+      isSafeHttpUrl(parsed.data.ctaUrl)
+        ? parsed.data.ctaUrl
+        : "",
+    imageUrl: parsed.data.imageUrl,
+    bannerUrl: parsed.data.bannerUrl,
+    videoUrl: parsed.data.videoUrl,
+    layoutVariant: parsed.data.layoutVariant,
+    bgAccent: parsed.data.bgAccent,
+    bgColor: parsed.data.bgColor && HEX_COLOR_RE.test(parsed.data.bgColor) ? parsed.data.bgColor : "",
+    padding: parsed.data.padding,
+    borderStyle: parsed.data.borderStyle,
+    animation: parsed.data.animation,
+    isCustom: true,
+    updatedAt: ts,
+  };
+  targetList.push(created);
+  if (isDraft && db.cmsDraft) {
+    db.cmsDraft.updatedAt = ts;
+    db.cmsDraft.updatedBy = req.authUser!.name;
+  } else {
+    db.cmsPublishedAt = ts;
+  }
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_CREATE_SECTION" : "CREATE_CMS_SECTION",
+    "CMS_SECTION",
+    created.id,
+    `Created section #${created.sectionNumber} on "${created.page}"`
+  );
+  saveDb(db);
+  res.status(201).json({ section: created, draftStatus: buildDraftStatus(db) });
+});
+
+app.delete("/api/admin/sections/:id", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const isDraft = req.query.mode === "draft";
+  const db = loadDb();
+  const targetList = isDraft ? ensureDraftState(db, req.authUser!.name).sections : db.sections;
+  const idx = targetList.findIndex((s) => s.id === req.params.id);
+  if (idx === -1) {
+    res.status(404).json({ error: "Section not found." });
+    return;
+  }
+  if (!isDraft) {
+    pushCmsRevision(
+      db,
+      req.authUser!.name,
+      `Before deleting section #${targetList[idx].sectionNumber}`,
+      `Auto-saved before removing "${targetList[idx].titleEn}"`
+    );
+  }
+  const [removed] = targetList.splice(idx, 1);
+  const ts = new Date().toISOString();
+  if (isDraft && db.cmsDraft) {
+    db.cmsDraft.updatedAt = ts;
+    db.cmsDraft.updatedBy = req.authUser!.name;
+  } else {
+    db.cmsPublishedAt = ts;
+  }
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_DELETE_SECTION" : "DELETE_CMS_SECTION",
+    "CMS_SECTION",
+    removed.id,
+    `Deleted section #${removed.sectionNumber} (${removed.key})`
+  );
+  saveDb(db);
+  res.json({ ok: true, draftStatus: buildDraftStatus(db) });
+});
+
+// Admin: Duplicate Section
+app.post("/api/admin/sections/:id/duplicate", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const isDraft = req.body?.mode === "draft";
+  const db = loadDb();
+  const targetList = isDraft ? ensureDraftState(db, req.authUser!.name).sections : db.sections;
+  const source = targetList.find((s) => s.id === req.params.id);
+  if (!source) {
+    res.status(404).json({ error: "Section not found." });
+    return;
+  }
+  if (!isDraft) {
+    pushCmsRevision(
+      db,
+      req.authUser!.name,
+      `Before duplicating section #${source.sectionNumber}`,
+      `Auto-saved before cloning "${source.titleEn}"`
+    );
+  }
+  const maxNum = targetList.reduce((m, s) => Math.max(m, s.sectionNumber), 0);
+  const ts = new Date().toISOString();
+  const copy: CmsSection = {
+    ...JSON.parse(JSON.stringify(source)),
+    id: makeId("sec"),
+    sectionNumber: maxNum + 1,
+    key: `${source.key}_copy_${maxNum + 1}`.slice(0, 64),
+    titleEn: `${source.titleEn} (Copy)`.slice(0, 140),
+    titleHi: source.titleHi ? `${source.titleHi} (कॉपी)`.slice(0, 140) : "",
+    sortOrder: source.sortOrder + 1,
+    isCustom: true,
+    updatedAt: ts,
+  };
+  targetList.push(copy);
+  targetList.sort((a, b) => a.sortOrder - b.sortOrder);
+  targetList.forEach((s, idx) => {
+    s.sortOrder = idx + 1;
+  });
+  if (isDraft && db.cmsDraft) {
+    db.cmsDraft.updatedAt = ts;
+    db.cmsDraft.updatedBy = req.authUser!.name;
+  } else {
+    db.cmsPublishedAt = ts;
+  }
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    "DUPLICATE_CMS_SECTION",
+    "CMS_SECTION",
+    copy.id,
+    `Duplicated section #${source.sectionNumber} -> #${copy.sectionNumber}`
+  );
+  saveDb(db);
+  res.status(201).json({ section: copy, draftStatus: buildDraftStatus(db) });
+});
+
+app.post("/api/admin/sections/reorder", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const schema = z
+    .object({
+      mode: z.enum(["live", "draft"]).optional().default("live"),
+      order: z
+        .array(
+          z.object({
+            id: z.string().min(1),
+            sortOrder: z.number().int().min(1).max(500),
+          })
+        )
+        .min(1)
+        .max(500)
+        .optional(),
+      orderedIds: z.array(z.string().min(1)).min(1).max(500).optional(),
+    })
+    .refine(
+      (val) => Boolean(val.order?.length || val.orderedIds?.length),
+      "Provide either order or orderedIds."
+    );
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid reorder payload." });
+    return;
+  }
+  const orderPairs = parsed.data.order?.length
+    ? parsed.data.order
+    : (parsed.data.orderedIds || []).map((id, idx) => ({ id, sortOrder: idx + 1 }));
+  const db = loadDb();
+  const isDraft = parsed.data.mode === "draft";
+  const targetList = isDraft ? ensureDraftState(db, req.authUser!.name).sections : db.sections;
+  if (!isDraft) {
+    pushCmsRevision(db, req.authUser!.name, "Before reordering sections", "Auto-saved before changing section order");
+  }
+  const orderMap = new Map(orderPairs.map((o) => [o.id, o.sortOrder]));
+  const ts = new Date().toISOString();
+  for (const sec of targetList) {
+    const nextOrder = orderMap.get(sec.id);
+    if (nextOrder !== undefined) {
+      sec.sortOrder = nextOrder;
+      sec.updatedAt = ts;
+    }
+  }
+  targetList.sort((a, b) => a.sortOrder - b.sortOrder);
+  if (isDraft && db.cmsDraft) {
+    db.cmsDraft.updatedAt = ts;
+    db.cmsDraft.updatedBy = req.authUser!.name;
+  } else {
+    db.cmsPublishedAt = ts;
+  }
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_REORDER_SECTIONS" : "REORDER_CMS_SECTIONS",
+    "CMS_SECTION",
+    "batch",
+    `Reordered ${orderPairs.length} sections`
+  );
+  saveDb(db);
+  res.json({ sections: targetList, draftStatus: buildDraftStatus(db) });
+});
+
+// Admin: Pages & Per-Page SEO CRUD
+const pageSeoSchema = z.object({
+  metaTitleEn: z.string().trim().max(160).default(""),
+  metaTitleHi: z.string().trim().max(160).default(""),
+  metaDescriptionEn: z.string().trim().max(320).default(""),
+  metaDescriptionHi: z.string().trim().max(320).default(""),
+  keywords: z.string().trim().max(400).default(""),
+  ogImageUrl: z.string().trim().max(500).default(""),
+  canonicalUrl: z.string().trim().max(500).default(""),
+  noIndex: z.boolean().default(false),
+});
+
+const pageWriteSchema = z.object({
+  mode: z.enum(["live", "draft"]).optional().default("live"),
+  slug: z.string().trim().min(2).max(60).optional(),
+  titleEn: z.string().trim().min(1).max(120),
+  titleHi: z.string().trim().max(120).default(""),
+  navLabelEn: z.string().trim().max(40).default(""),
+  navLabelHi: z.string().trim().max(40).default(""),
+  bodyEn: z.string().max(10000).default(""),
+  bodyHi: z.string().max(10000).default(""),
+  bannerUrl: z.string().trim().max(500).default(""),
+  videoUrl: z.string().trim().max(500).default(""),
+  showInNav: z.boolean().default(true),
+  status: z.enum(["DRAFT", "PUBLISHED"]).default("PUBLISHED"),
+  sortOrder: z.number().int().min(1).max(200).optional(),
+  seo: pageSeoSchema.optional(),
+});
+
+app.get("/api/admin/pages", requireAdmin, (_req: AuthedRequest, res: Response) => {
+  const db = loadDb();
+  res.json({ pages: [...db.pages].sort((a, b) => a.sortOrder - b.sortOrder) });
+});
+
+app.post("/api/admin/pages", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const parsed = pageWriteSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid page details." });
+    return;
+  }
+  if (!isSafeAssetOrHttpUrl(parsed.data.bannerUrl) || !isSafeVideoUrl(parsed.data.videoUrl)) {
+    res.status(400).json({ error: "Banner or video URL is not allowed." });
+    return;
+  }
+  if (parsed.data.seo && (!isSafeAssetOrHttpUrl(parsed.data.seo.ogImageUrl) || !isSafeHttpUrl(parsed.data.seo.canonicalUrl))) {
+    res.status(400).json({ error: "SEO image or canonical URL is invalid." });
+    return;
+  }
+  const db = loadDb();
+  const rawSlug = (parsed.data.slug || parsed.data.titleEn)
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 50);
+  if (!rawSlug || RESERVED_PAGE_SLUGS.has(rawSlug)) {
+    res.status(400).json({ error: "Choose a unique page slug (cannot override system routes)." });
+    return;
+  }
+  const isDraft = parsed.data.mode === "draft";
+  const targetList = isDraft ? ensureDraftState(db, req.authUser!.name).pages : db.pages;
+  if (targetList.some((p) => p.slug === rawSlug)) {
+    res.status(409).json({ error: `A page with slug "/page/${rawSlug}" already exists.` });
+    return;
+  }
+  if (!isDraft) {
+    pushCmsRevision(db, req.authUser!.name, "Before creating page", `Auto-saved before creating /page/${rawSlug}`);
+  }
+  const ts = new Date().toISOString();
+  const maxOrder = targetList.reduce((m, p) => Math.max(m, p.sortOrder), 0);
+  const page: CmsPage = {
+    id: makeId("page"),
+    slug: rawSlug,
+    titleEn: parsed.data.titleEn,
+    titleHi: parsed.data.titleHi || parsed.data.titleEn,
+    navLabelEn: parsed.data.navLabelEn || parsed.data.titleEn.slice(0, 24),
+    navLabelHi: parsed.data.navLabelHi || parsed.data.titleHi || parsed.data.titleEn.slice(0, 24),
+    bodyEn: parsed.data.bodyEn,
+    bodyHi: parsed.data.bodyHi,
+    bannerUrl: parsed.data.bannerUrl,
+    videoUrl: parsed.data.videoUrl,
+    showInNav: parsed.data.showInNav,
+    isSystemPage: false,
+    status: parsed.data.status,
+    sortOrder: parsed.data.sortOrder ?? maxOrder + 1,
+    seo: parsed.data.seo || {
+      metaTitleEn: `${parsed.data.titleEn} | SHAHBAZ TECH LABS`,
+      metaTitleHi: `${parsed.data.titleHi || parsed.data.titleEn} | शहबाज़ टेक लैब्स`,
+      metaDescriptionEn: parsed.data.bodyEn.slice(0, 155),
+      metaDescriptionHi: (parsed.data.bodyHi || parsed.data.bodyEn).slice(0, 155),
+      keywords: "",
+      ogImageUrl: "/assets/aistudio/IMG_20261223_213523_c17af352.jpg",
+      canonicalUrl: "",
+      noIndex: false,
+    },
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  targetList.push(page);
+  if (isDraft && db.cmsDraft) {
+    db.cmsDraft.updatedAt = ts;
+    db.cmsDraft.updatedBy = req.authUser!.name;
+  } else {
+    db.cmsPublishedAt = ts;
+  }
+  addAuditLog(db, req.authUser!.name, "CREATE_CMS_PAGE", "CMS_PAGE", page.id, `Created page /page/${page.slug}`);
+  saveDb(db);
+  res.status(201).json({ page, draftStatus: buildDraftStatus(db) });
+});
+
+app.put("/api/admin/pages/:id", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const parsed = pageWriteSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid page update." });
+    return;
+  }
+  if (!isSafeAssetOrHttpUrl(parsed.data.bannerUrl) || !isSafeVideoUrl(parsed.data.videoUrl)) {
+    res.status(400).json({ error: "Banner or video URL is not allowed." });
+    return;
+  }
+  if (parsed.data.seo && (!isSafeAssetOrHttpUrl(parsed.data.seo.ogImageUrl) || !isSafeHttpUrl(parsed.data.seo.canonicalUrl))) {
+    res.status(400).json({ error: "SEO image or canonical URL is invalid." });
+    return;
+  }
+  const db = loadDb();
+  const isDraft = parsed.data.mode === "draft";
+  const targetList = isDraft ? ensureDraftState(db, req.authUser!.name).pages : db.pages;
+  const page = targetList.find((p) => p.id === req.params.id);
+  if (!page) {
+    res.status(404).json({ error: "Page not found." });
+    return;
+  }
+  if (!isDraft) {
+    pushCmsRevision(db, req.authUser!.name, `Before editing page "${page.titleEn}"`, `Auto-saved before updating /${page.slug}`);
+  }
+  if (!page.isSystemPage && parsed.data.slug) {
+    const oldSlug = page.slug;
+    const nextSlug = parsed.data.slug.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+    if (!nextSlug || RESERVED_PAGE_SLUGS.has(nextSlug)) {
+      res.status(400).json({ error: "Invalid or reserved page slug." });
+      return;
+    }
+    if (targetList.some((p) => p.id !== page.id && p.slug === nextSlug)) {
+      res.status(409).json({ error: "Another page already uses that slug." });
+      return;
+    }
+    page.slug = nextSlug;
+    if (oldSlug !== nextSlug) {
+      const secList = isDraft && db.cmsDraft ? db.cmsDraft.sections : db.sections;
+      for (const s of secList) {
+        if (s.page === oldSlug) s.page = nextSlug;
+      }
+    }
+  }
+  page.titleEn = parsed.data.titleEn;
+  page.titleHi = parsed.data.titleHi || parsed.data.titleEn;
+  page.navLabelEn = parsed.data.navLabelEn || parsed.data.titleEn.slice(0, 24);
+  page.navLabelHi = parsed.data.navLabelHi || parsed.data.titleHi || parsed.data.titleEn.slice(0, 24);
+  page.bodyEn = parsed.data.bodyEn;
+  page.bodyHi = parsed.data.bodyHi;
+  page.bannerUrl = parsed.data.bannerUrl;
+  page.videoUrl = parsed.data.videoUrl;
+  page.showInNav = parsed.data.showInNav;
+  page.status = page.isSystemPage ? "PUBLISHED" : parsed.data.status;
+  if (parsed.data.sortOrder !== undefined) page.sortOrder = parsed.data.sortOrder;
+  if (parsed.data.seo) page.seo = parsed.data.seo;
+  page.updatedAt = new Date().toISOString();
+  if (isDraft && db.cmsDraft) {
+    db.cmsDraft.updatedAt = page.updatedAt;
+    db.cmsDraft.updatedBy = req.authUser!.name;
+  } else {
+    db.cmsPublishedAt = page.updatedAt;
+  }
+  addAuditLog(db, req.authUser!.name, "UPDATE_CMS_PAGE", "CMS_PAGE", page.id, `Updated page "${page.titleEn}"`);
+  saveDb(db);
+  res.json({ page, draftStatus: buildDraftStatus(db) });
+});
+
+app.put("/api/admin/pages/:id/seo", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const parsed = pageSeoSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid SEO settings." });
+    return;
+  }
+  if (!isSafeAssetOrHttpUrl(parsed.data.ogImageUrl) || !isSafeHttpUrl(parsed.data.canonicalUrl)) {
+    res.status(400).json({ error: "OG image or canonical URL must be safe." });
+    return;
+  }
+  const db = loadDb();
+  const page = db.pages.find((p) => p.id === req.params.id);
+  if (!page) {
+    res.status(404).json({ error: "Page not found." });
+    return;
+  }
+  page.seo = parsed.data;
+  page.updatedAt = new Date().toISOString();
+  db.cmsPublishedAt = page.updatedAt;
+  addAuditLog(db, req.authUser!.name, "UPDATE_PAGE_SEO", "CMS_PAGE", page.id, `Updated SEO metadata for "${page.slug}"`);
+  saveDb(db);
+  res.json({ page });
+});
+
+app.delete("/api/admin/pages/:id", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const db = loadDb();
+  const idx = db.pages.findIndex((p) => p.id === req.params.id);
+  if (idx === -1) {
+    res.status(404).json({ error: "Page not found." });
+    return;
+  }
+  if (db.pages[idx].isSystemPage) {
+    res.status(403).json({ error: "System pages cannot be deleted." });
+    return;
+  }
+  pushCmsRevision(db, req.authUser!.name, `Before deleting page "${db.pages[idx].titleEn}"`, `Auto-saved before deleting /page/${db.pages[idx].slug}`);
+  const [removed] = db.pages.splice(idx, 1);
+  // Also unlink custom sections belonging strictly to the removed custom page
+  db.sections = db.sections.filter((s) => !(s.isCustom && s.page === removed.slug));
+  db.cmsPublishedAt = new Date().toISOString();
+  addAuditLog(db, req.authUser!.name, "DELETE_CMS_PAGE", "CMS_PAGE", removed.id, `Deleted custom page /page/${removed.slug}`);
+  saveDb(db);
+  res.json({ ok: true });
+});
+
+// Admin: Duplicate any page (system or custom) into a new Draft custom page with cloned sections
+app.post("/api/admin/pages/:id/duplicate", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const db = loadDb();
+  const source = db.pages.find((p) => p.id === req.params.id);
+  if (!source) {
+    res.status(404).json({ error: "Page not found." });
+    return;
+  }
+  pushCmsRevision(db, req.authUser!.name, `Before duplicating page "${source.titleEn}"`, `Auto-saved before cloning /${source.slug}`);
+  let candidateSlug = `${source.slug}-copy`.slice(0, 46);
+  let counter = 2;
+  while (db.pages.some((p) => p.slug === candidateSlug) || RESERVED_PAGE_SLUGS.has(candidateSlug)) {
+    candidateSlug = `${source.slug}-copy-${counter}`.slice(0, 48);
+    counter += 1;
+  }
+  const ts = new Date().toISOString();
+  const maxOrder = db.pages.reduce((m, p) => Math.max(m, p.sortOrder), 0);
+  const clone: CmsPage = {
+    ...JSON.parse(JSON.stringify(source)),
+    id: makeId("page"),
+    slug: candidateSlug,
+    titleEn: `${source.titleEn} (Copy)`,
+    titleHi: source.titleHi ? `${source.titleHi} (कॉपी)` : `${source.titleEn} (Copy)`,
+    navLabelEn: `${source.navLabelEn || source.titleEn} Copy`.slice(0, 24),
+    navLabelHi: `${source.navLabelHi || source.titleHi} कॉपी`.slice(0, 24),
+    isSystemPage: false,
+    showInNav: false,
+    status: "DRAFT",
+    sortOrder: maxOrder + 1,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  db.pages.push(clone);
+
+  const sourceSections = db.sections.filter((s) => s.page === source.slug);
+  let maxSecNum = db.sections.reduce((m, s) => Math.max(m, s.sectionNumber), 0);
+  let maxSecOrder = db.sections.reduce((m, s) => Math.max(m, s.sortOrder), 0);
+  for (const s of sourceSections) {
+    maxSecNum += 1;
+    maxSecOrder += 1;
+    db.sections.push({
+      ...JSON.parse(JSON.stringify(s)),
+      id: makeId("sec"),
+      sectionNumber: maxSecNum,
+      key: `${s.key}_${candidateSlug}`.slice(0, 64),
+      page: candidateSlug,
+      sortOrder: maxSecOrder,
+      isCustom: true,
+      updatedAt: ts,
+    });
+  }
+  db.cmsPublishedAt = ts;
+  addAuditLog(db, req.authUser!.name, "DUPLICATE_CMS_PAGE", "CMS_PAGE", clone.id, `Duplicated "${source.slug}" -> "/page/${clone.slug}" (${sourceSections.length} sections)`);
+  saveDb(db);
+  res.status(201).json({ page: clone, clonedSections: sourceSections.length });
+});
+
+// Admin: Theme, Colors, Fonts & Layout Controls
+const themeSchema = z.object({
+  mode: z.enum(["live", "draft"]).optional().default("live"),
+  preset: z.enum([
+    "obsidian-cyan",
+    "midnight-violet",
+    "emerald-studio",
+    "amber-noir",
+    "clean-slate",
+    "custom",
+  ]),
+  primaryColor: z.string().regex(HEX_COLOR_RE),
+  secondaryColor: z.string().regex(HEX_COLOR_RE),
+  backgroundColor: z.string().regex(HEX_COLOR_RE),
+  surfaceColor: z.string().regex(HEX_COLOR_RE),
+  textColor: z.string().regex(HEX_COLOR_RE),
+  mutedColor: z.string().regex(HEX_COLOR_RE),
+  displayFont: z.string().refine((f) => ALLOWED_THEME_FONTS.has(f), "Unsupported display font."),
+  bodyFont: z.string().refine((f) => ALLOWED_THEME_FONTS.has(f), "Unsupported body font."),
+  layoutWidth: z.enum(["compact", "standard", "wide"]),
+  borderRadius: z.enum(["sharp", "rounded", "pill"]),
+  cardStyle: z.enum(["bordered", "elevated", "glass"]),
+  navbarStyle: z.enum(["blur", "solid", "transparent"]),
+  spacingDensity: z.enum(["compact", "comfortable", "spacious"]).optional().default("comfortable"),
+  borderStyle: z.enum(["subtle", "crisp", "glow", "none"]).optional().default("subtle"),
+  animationStyle: z.enum(["smooth", "snappy", "minimal", "none"]).optional().default("smooth"),
+  footerStyle: z.enum(["standard", "minimal", "centered"]).optional().default("standard"),
+});
+
+app.put("/api/admin/theme", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const parsed = themeSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid theme settings." });
+    return;
+  }
+  const db = loadDb();
+  const isDraft = parsed.data.mode === "draft";
+  const ts = new Date().toISOString();
+  const { mode: _mode, ...themeFields } = parsed.data;
+  void _mode;
+  const nextTheme: ThemeConfig = { ...themeFields, updatedAt: ts };
+  if (isDraft) {
+    const draft = ensureDraftState(db, req.authUser!.name);
+    draft.theme = nextTheme;
+    draft.updatedAt = ts;
+    draft.updatedBy = req.authUser!.name;
+  } else {
+    pushCmsRevision(db, req.authUser!.name, "Before updating theme", `Auto-saved before switching theme to ${nextTheme.preset}`);
+    db.theme = nextTheme;
+    db.cmsPublishedAt = ts;
+  }
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_THEME" : "UPDATE_THEME",
+    "THEME",
+    nextTheme.preset,
+    `${isDraft ? "Saved draft" : "Applied"} theme "${nextTheme.preset}" (${nextTheme.displayFont} / ${nextTheme.bodyFont})`
+  );
+  saveDb(db);
+  res.json({ theme: nextTheme, draftStatus: buildDraftStatus(db) });
+});
+
+app.post("/api/admin/theme/reset", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const db = loadDb();
+  pushCmsRevision(db, req.authUser!.name, "Before resetting theme", "Auto-saved before restoring default Obsidian Cyan theme");
+  db.theme = createInitialTheme();
+  db.cmsPublishedAt = db.theme.updatedAt;
+  addAuditLog(db, req.authUser!.name, "RESET_THEME", "THEME", "obsidian-cyan", "Reset theme to factory default");
+  saveDb(db);
+  res.json({ theme: db.theme, draftStatus: buildDraftStatus(db) });
+});
+
+// Admin: Draft, Preview & Publish Workflow
+app.get("/api/admin/cms/draft-status", requireAdmin, (_req: AuthedRequest, res: Response) => {
+  const db = loadDb();
+  res.json({ draftStatus: buildDraftStatus(db) });
+});
+
+app.post("/api/admin/cms/save-draft", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const db = loadDb();
+  const draft = ensureDraftState(db, req.authUser!.name);
+  const ts = new Date().toISOString();
+  if (Array.isArray(req.body?.sections)) {
+    draft.sections = req.body.sections as CmsSection[];
+  }
+  if (Array.isArray(req.body?.pages)) {
+    draft.pages = req.body.pages as CmsPage[];
+  }
+  if (req.body?.theme && typeof req.body.theme === "object") {
+    const parsedTheme = themeSchema.safeParse({ ...req.body.theme, mode: "draft" });
+    if (parsedTheme.success) {
+      const { mode: _m, ...tf } = parsedTheme.data;
+      void _m;
+      draft.theme = { ...tf, updatedAt: ts };
+    }
+  }
+  if (Array.isArray(req.body?.navigation)) {
+    draft.navigation = req.body.navigation as NavMenuItem[];
+  }
+  if (req.body?.footer && typeof req.body.footer === "object") {
+    draft.footer = req.body.footer as FooterConfig;
+  }
+  if (Array.isArray(req.body?.offers)) {
+    draft.offers = req.body.offers as OfferRecord[];
+  }
+  if (Array.isArray(req.body?.coupons)) {
+    draft.coupons = req.body.coupons as CouponRecord[];
+  }
+  if (Array.isArray(req.body?.testimonials)) {
+    draft.testimonials = req.body.testimonials as TestimonialRecord[];
+  }
+  if (Array.isArray(req.body?.blogPosts)) {
+    draft.blogPosts = req.body.blogPosts as BlogPostRecord[];
+  }
+  if (Array.isArray(req.body?.services)) {
+    draft.services = req.body.services as ServiceItem[];
+  }
+  if (Array.isArray(req.body?.pricingPlans)) {
+    draft.pricingPlans = req.body.pricingPlans as PricingPlan[];
+  }
+  touchDraft(db, req.authUser!.name, ts);
+  addAuditLog(db, req.authUser!.name, "SAVE_CMS_DRAFT", "CMS", "draft", "Saved CMS working draft (not yet live)");
+  saveDb(db);
+  res.json({ ok: true, draftStatus: buildDraftStatus(db) });
+});
+
+app.get("/api/admin/cms/preview", requireAdmin, (_req: AuthedRequest, res: Response) => {
+  const db = loadDb();
+  const source = db.cmsDraft || {
+    sections: db.sections,
+    pages: db.pages,
+    theme: db.theme,
+    navigation: db.navigation,
+    footer: db.footer,
+    offers: db.offers,
+    coupons: db.coupons,
+    testimonials: db.testimonials,
+    blogPosts: db.blogPosts,
+    services: db.services,
+    pricingPlans: db.pricingPlans,
+  };
+  const pagesList = [...source.pages].sort((a, b) => a.sortOrder - b.sortOrder);
+  const seoByPage: Record<string, PageSeoSettings> = {};
+  for (const p of pagesList) {
+    seoByPage[p.slug] = p.seo;
+  }
+  res.json({
+    isDraftPreview: Boolean(db.cmsDraft),
+    draftStatus: buildDraftStatus(db),
+    sections: [...source.sections].sort((a, b) => a.sortOrder - b.sortOrder),
+    pages: pagesList.filter((p) => p.status === "PUBLISHED"),
+    theme: source.theme,
+    seoByPage,
+    navigation: [...(source.navigation ?? db.navigation)].sort((a, b) => a.sortOrder - b.sortOrder),
+    footer: source.footer ?? db.footer,
+    offers: (source.offers ?? db.offers).filter((o) => o.isActive),
+    coupons: source.coupons ?? db.coupons,
+    testimonials: [...(source.testimonials ?? db.testimonials)]
+      .filter((t) => t.isPublished)
+      .sort((a, b) => a.sortOrder - b.sortOrder),
+    blogPosts: [...(source.blogPosts ?? db.blogPosts)]
+      .filter((b) => b.status === "PUBLISHED")
+      .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt)),
+    services: [...(source.services ?? db.services)]
+      .filter((s) => s.isActive)
+      .sort((a, b) => a.sortOrder - b.sortOrder),
+    pricingPlans: [...(source.pricingPlans ?? db.pricingPlans)]
+      .filter((p) => p.isActive)
+      .sort((a, b) => a.sortOrder - b.sortOrder),
+  });
+});
+
+app.post("/api/admin/cms/publish", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const db = loadDb();
+  if (!db.cmsDraft) {
+    res.status(400).json({ error: "No unpublished draft changes to publish." });
+    return;
+  }
+  const label = typeof req.body?.label === "string" && req.body.label.trim()
+    ? req.body.label.trim()
+    : "Published draft changes";
+
+  // Automatic server backup file before every live publish
+  let prePublishBackup: ServerBackupInfo | null = null;
+  try {
+    prePublishBackup = writeServerBackupFile(db, req.authUser!.name, "pre-publish");
+  } catch {
+    res.status(500).json({ error: "Automatic pre-publish backup failed. Publish aborted safely." });
+    return;
+  }
+
+  pushCmsRevision(db, req.authUser!.name, `Before publish: ${label}`, `Auto-backup ${prePublishBackup.filename}`);
+  db.sections = db.cmsDraft.sections;
+  db.pages = db.cmsDraft.pages;
+  db.theme = db.cmsDraft.theme;
+  if (Array.isArray(db.cmsDraft.navigation)) db.navigation = db.cmsDraft.navigation;
+  if (db.cmsDraft.footer) db.footer = db.cmsDraft.footer;
+  if (Array.isArray(db.cmsDraft.offers)) db.offers = db.cmsDraft.offers;
+  if (Array.isArray(db.cmsDraft.coupons)) db.coupons = db.cmsDraft.coupons;
+  if (Array.isArray(db.cmsDraft.testimonials)) db.testimonials = db.cmsDraft.testimonials;
+  if (Array.isArray(db.cmsDraft.blogPosts)) db.blogPosts = db.cmsDraft.blogPosts;
+  if (Array.isArray(db.cmsDraft.services)) db.services = db.cmsDraft.services;
+  if (Array.isArray(db.cmsDraft.pricingPlans)) db.pricingPlans = db.cmsDraft.pricingPlans;
+  db.cmsDraft = null;
+  db.cmsPublishedAt = new Date().toISOString();
+  addAuditLog(db, req.authUser!.name, "PUBLISH_CMS_DRAFT", "CMS", "live", `${label} (backup: ${prePublishBackup.filename})`);
+  saveDb(db);
+  res.json({
+    ok: true,
+    publishedAt: db.cmsPublishedAt,
+    prePublishBackup,
+    draftStatus: buildDraftStatus(db),
+  });
+});
+
+app.post("/api/admin/cms/discard-draft", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const db = loadDb();
+  db.cmsDraft = null;
+  addAuditLog(db, req.authUser!.name, "DISCARD_CMS_DRAFT", "CMS", "draft", "Discarded unpublished CMS draft");
+  saveDb(db);
+  res.json({ ok: true, draftStatus: buildDraftStatus(db) });
+});
+
+// Admin: Revision History, Undo & Restore
+app.get("/api/admin/cms/revisions", requireAdmin, (_req: AuthedRequest, res: Response) => {
+  const db = loadDb();
+  res.json({ revisions: stripRevisionSnapshots(db.cmsRevisions) });
+});
+
+app.post("/api/admin/cms/revisions", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const schema = z.object({
+    label: z.string().trim().min(2).max(120),
+    summary: z.string().trim().max(260).optional().default("Manual snapshot"),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Provide a valid snapshot name." });
+    return;
+  }
+  const db = loadDb();
+  const rev = pushCmsRevision(db, req.authUser!.name, parsed.data.label, parsed.data.summary, cloneSnapshot(db, "live"));
+  addAuditLog(db, req.authUser!.name, "CREATE_CMS_REVISION", "CMS_REVISION", rev.id, `Saved snapshot "${rev.label}"`);
+  saveDb(db);
+  res.status(201).json({ revision: { ...rev, snapshot: undefined }, revisions: stripRevisionSnapshots(db.cmsRevisions) });
+});
+
+app.post("/api/admin/cms/undo", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const db = loadDb();
+  if (db.cmsRevisions.length === 0 || !db.cmsRevisions[0].snapshot) {
+    res.status(404).json({ error: "No previous CMS revision available to undo." });
+    return;
+  }
+  const target = db.cmsRevisions.shift()!;
+  const snap = target.snapshot!;
+  // Save current live state onto redo stack before reverting
+  db.cmsRedoStack.unshift({
+    id: makeId("redo"),
+    label: `Redo: ${target.label}`.slice(0, 120),
+    summary: "State captured before Undo",
+    actorName: req.authUser!.name,
+    createdAt: new Date().toISOString(),
+    snapshot: cloneSnapshot(db, "live"),
+  });
+  if (db.cmsRedoStack.length > 20) db.cmsRedoStack = db.cmsRedoStack.slice(0, 20);
+
+  db.sections = JSON.parse(JSON.stringify(snap.sections)) as CmsSection[];
+  db.pages = JSON.parse(JSON.stringify(snap.pages)) as CmsPage[];
+  db.theme = JSON.parse(JSON.stringify(snap.theme)) as ThemeConfig;
+  if (Array.isArray(snap.navigation)) db.navigation = JSON.parse(JSON.stringify(snap.navigation)) as NavMenuItem[];
+  if (snap.footer) db.footer = JSON.parse(JSON.stringify(snap.footer)) as FooterConfig;
+  if (Array.isArray(snap.offers)) db.offers = JSON.parse(JSON.stringify(snap.offers)) as OfferRecord[];
+  if (Array.isArray(snap.coupons)) db.coupons = JSON.parse(JSON.stringify(snap.coupons)) as CouponRecord[];
+  if (Array.isArray(snap.testimonials)) db.testimonials = JSON.parse(JSON.stringify(snap.testimonials)) as TestimonialRecord[];
+  if (Array.isArray(snap.blogPosts)) db.blogPosts = JSON.parse(JSON.stringify(snap.blogPosts)) as BlogPostRecord[];
+  if (Array.isArray(snap.services)) db.services = JSON.parse(JSON.stringify(snap.services)) as ServiceItem[];
+  if (Array.isArray(snap.pricingPlans)) db.pricingPlans = JSON.parse(JSON.stringify(snap.pricingPlans)) as PricingPlan[];
+  db.cmsDraft = null;
+  db.cmsPublishedAt = new Date().toISOString();
+  addAuditLog(db, req.authUser!.name, "UNDO_CMS_CHANGE", "CMS_REVISION", target.id, `Reverted to "${target.label}"`);
+  saveDb(db);
+  res.json({
+    ok: true,
+    restoredLabel: target.label,
+    canRedo: db.cmsRedoStack.length > 0,
+    redoCount: db.cmsRedoStack.length,
+    revisions: stripRevisionSnapshots(db.cmsRevisions),
+    draftStatus: buildDraftStatus(db),
+  });
+});
+
+app.post("/api/admin/cms/redo", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const db = loadDb();
+  if (!db.cmsRedoStack || db.cmsRedoStack.length === 0 || !db.cmsRedoStack[0].snapshot) {
+    res.status(404).json({ error: "Nothing to redo." });
+    return;
+  }
+  const nextEntry = db.cmsRedoStack.shift()!;
+  const snap = nextEntry.snapshot!;
+  // Push current state back onto revision list so Undo works again
+  pushCmsRevision(db, req.authUser!.name, `Before redo`, "State saved before Redo", cloneSnapshot(db, "live"));
+  db.sections = JSON.parse(JSON.stringify(snap.sections)) as CmsSection[];
+  db.pages = JSON.parse(JSON.stringify(snap.pages)) as CmsPage[];
+  db.theme = JSON.parse(JSON.stringify(snap.theme)) as ThemeConfig;
+  if (Array.isArray(snap.navigation)) db.navigation = JSON.parse(JSON.stringify(snap.navigation)) as NavMenuItem[];
+  if (snap.footer) db.footer = JSON.parse(JSON.stringify(snap.footer)) as FooterConfig;
+  if (Array.isArray(snap.offers)) db.offers = JSON.parse(JSON.stringify(snap.offers)) as OfferRecord[];
+  if (Array.isArray(snap.coupons)) db.coupons = JSON.parse(JSON.stringify(snap.coupons)) as CouponRecord[];
+  if (Array.isArray(snap.testimonials)) db.testimonials = JSON.parse(JSON.stringify(snap.testimonials)) as TestimonialRecord[];
+  if (Array.isArray(snap.blogPosts)) db.blogPosts = JSON.parse(JSON.stringify(snap.blogPosts)) as BlogPostRecord[];
+  if (Array.isArray(snap.services)) db.services = JSON.parse(JSON.stringify(snap.services)) as ServiceItem[];
+  if (Array.isArray(snap.pricingPlans)) db.pricingPlans = JSON.parse(JSON.stringify(snap.pricingPlans)) as PricingPlan[];
+  db.cmsDraft = null;
+  db.cmsPublishedAt = new Date().toISOString();
+  addAuditLog(db, req.authUser!.name, "REDO_CMS_CHANGE", "CMS_REVISION", nextEntry.id, `Reapplied "${nextEntry.label}"`);
+  saveDb(db);
+  res.json({
+    ok: true,
+    restoredLabel: nextEntry.label,
+    canRedo: db.cmsRedoStack.length > 0,
+    redoCount: db.cmsRedoStack.length,
+    revisions: stripRevisionSnapshots(db.cmsRevisions),
+    draftStatus: buildDraftStatus(db),
+  });
+});
+
+app.post("/api/admin/cms/revisions/:id/restore", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const db = loadDb();
+  const target = db.cmsRevisions.find((r) => r.id === req.params.id);
+  if (!target || !target.snapshot) {
+    res.status(404).json({ error: "Revision snapshot not found." });
+    return;
+  }
+  const snapCopy = JSON.parse(JSON.stringify(target.snapshot)) as CmsRevisionSnapshot;
+  pushCmsRevision(db, req.authUser!.name, `Before restoring "${target.label}"`, "Auto-saved safety snapshot prior to revision restore");
+  db.sections = snapCopy.sections;
+  db.pages = snapCopy.pages;
+  db.theme = snapCopy.theme;
+  if (Array.isArray(snapCopy.navigation)) db.navigation = snapCopy.navigation;
+  if (snapCopy.footer) db.footer = snapCopy.footer;
+  if (Array.isArray(snapCopy.offers)) db.offers = snapCopy.offers;
+  if (Array.isArray(snapCopy.coupons)) db.coupons = snapCopy.coupons;
+  if (Array.isArray(snapCopy.testimonials)) db.testimonials = snapCopy.testimonials;
+  if (Array.isArray(snapCopy.blogPosts)) db.blogPosts = snapCopy.blogPosts;
+  if (Array.isArray(snapCopy.services)) db.services = snapCopy.services;
+  if (Array.isArray(snapCopy.pricingPlans)) db.pricingPlans = snapCopy.pricingPlans;
+  db.cmsDraft = null;
+  db.cmsPublishedAt = new Date().toISOString();
+  addAuditLog(db, req.authUser!.name, "RESTORE_CMS_REVISION", "CMS_REVISION", target.id, `Restored snapshot "${target.label}"`);
+  saveDb(db);
+  res.json({
+    ok: true,
+    restoredLabel: target.label,
+    revisions: stripRevisionSnapshots(db.cmsRevisions),
+    draftStatus: buildDraftStatus(db),
+  });
+});
+
+// Admin: Offers & Discount Banners CRUD (supports live & draft staging)
+const offerSchema = z.object({
+  mode: z.enum(["live", "draft"]).optional().default("live"),
+  titleEn: z.string().trim().min(2).max(120),
+  titleHi: z.string().trim().max(120).optional().default(""),
+  badgeEn: z.string().trim().max(40).optional().default(""),
+  badgeHi: z.string().trim().max(40).optional().default(""),
+  bannerTextEn: z.string().trim().max(220).optional().default(""),
+  bannerTextHi: z.string().trim().max(220).optional().default(""),
+  discountType: z.enum(["PERCENTAGE", "FIXED_INR"]),
+  discountValue: z.number().min(1).max(10_000_000),
+  appliesTo: z.enum(["ALL", "SERVICE", "PLAN"]).default("ALL"),
+  targetIds: z.array(z.string().trim().max(80)).optional().default([]),
+  startDate: z.string().trim().max(20).optional().default(""),
+  endDate: z.string().trim().max(20).optional().default(""),
+  showTopBanner: z.boolean().optional().default(true),
+  isActive: z.boolean().optional().default(true),
+});
+
+app.post("/api/admin/offers", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const parsed = offerSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid offer details." });
+    return;
+  }
+  if (parsed.data.discountType === "PERCENTAGE" && parsed.data.discountValue > 95) {
+    res.status(400).json({ error: "Percentage discount cannot exceed 95%." });
+    return;
+  }
+  const db = loadDb();
+  const isDraft = parsed.data.mode === "draft";
+  const draft = isDraft ? ensureDraftState(db, req.authUser!.name) : null;
+  const targetList = draft ? (draft.offers ?? (draft.offers = [])) : db.offers;
+  if (!isDraft) {
+    pushCmsRevision(db, req.authUser!.name, "Before adding promotional offer", `Auto-saved before creating "${parsed.data.titleEn}"`);
+  }
+  const ts = new Date().toISOString();
+  const { mode: _m, ...offerFields } = parsed.data;
+  void _m;
+  const offer: OfferRecord = {
+    id: makeId("off"),
+    ...offerFields,
+    titleHi: offerFields.titleHi || offerFields.titleEn,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  targetList.unshift(offer);
+  if (isDraft) touchDraft(db, req.authUser!.name, ts);
+  else db.cmsPublishedAt = ts;
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_CREATE_OFFER" : "CREATE_OFFER",
+    "OFFER",
+    offer.id,
+    `${isDraft ? "Staged draft offer" : "Created offer"} "${offer.titleEn}"`
+  );
+  saveDb(db);
+  res.status(201).json({ offer, mode: parsed.data.mode, draftStatus: buildDraftStatus(db) });
+});
+
+app.put("/api/admin/offers/:id", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const parsed = offerSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid offer update." });
+    return;
+  }
+  if (parsed.data.discountType === "PERCENTAGE" && parsed.data.discountValue > 95) {
+    res.status(400).json({ error: "Percentage discount cannot exceed 95%." });
+    return;
+  }
+  const db = loadDb();
+  const isDraft = parsed.data.mode === "draft";
+  const draft = isDraft ? ensureDraftState(db, req.authUser!.name) : null;
+  const targetList = draft ? (draft.offers ?? (draft.offers = [])) : db.offers;
+  const offer = targetList.find((o) => o.id === req.params.id);
+  if (!offer) {
+    res.status(404).json({ error: "Offer not found." });
+    return;
+  }
+  if (!isDraft) {
+    pushCmsRevision(db, req.authUser!.name, "Before updating promotional offer", `Auto-saved before updating "${offer.titleEn}"`);
+  }
+  const ts = new Date().toISOString();
+  const { mode: _m, ...offerFields } = parsed.data;
+  void _m;
+  Object.assign(offer, offerFields, {
+    titleHi: offerFields.titleHi || offerFields.titleEn,
+    updatedAt: ts,
+  });
+  if (isDraft) touchDraft(db, req.authUser!.name, ts);
+  else db.cmsPublishedAt = ts;
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_UPDATE_OFFER" : "UPDATE_OFFER",
+    "OFFER",
+    offer.id,
+    `${isDraft ? "Staged draft update for" : "Updated"} offer "${offer.titleEn}"`
+  );
+  saveDb(db);
+  res.json({ offer, mode: parsed.data.mode, draftStatus: buildDraftStatus(db) });
+});
+
+app.delete("/api/admin/offers/:id", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const isDraft = req.query.mode === "draft";
+  const db = loadDb();
+  const draft = isDraft ? ensureDraftState(db, req.authUser!.name) : null;
+  const targetList = draft ? (draft.offers ?? (draft.offers = [])) : db.offers;
+  const idx = targetList.findIndex((o) => o.id === req.params.id);
+  if (idx === -1) {
+    res.status(404).json({ error: "Offer not found." });
+    return;
+  }
+  if (!isDraft) {
+    pushCmsRevision(db, req.authUser!.name, "Before deleting offer", `Auto-saved before deleting "${targetList[idx].titleEn}"`);
+  }
+  const [removed] = targetList.splice(idx, 1);
+  const ts = new Date().toISOString();
+  if (isDraft) touchDraft(db, req.authUser!.name, ts);
+  else db.cmsPublishedAt = ts;
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_DELETE_OFFER" : "DELETE_OFFER",
+    "OFFER",
+    removed.id,
+    `${isDraft ? "Removed in draft" : "Deleted"} offer "${removed.titleEn}"`
+  );
+  saveDb(db);
+  res.json({ ok: true, mode: isDraft ? "draft" : "live", draftStatus: buildDraftStatus(db) });
+});
+
+// Admin: Coupon Codes CRUD (supports live & draft staging)
+const couponSchema = z.object({
+  mode: z.enum(["live", "draft"]).optional().default("live"),
+  code: z.string().trim().min(3).max(32).regex(/^[A-Za-z0-9_-]+$/, "Coupon code can only use letters, numbers, - or _."),
+  descriptionEn: z.string().trim().max(180).optional().default(""),
+  descriptionHi: z.string().trim().max(180).optional().default(""),
+  discountType: z.enum(["PERCENTAGE", "FIXED_INR"]),
+  discountValue: z.number().min(1).max(10_000_000),
+  minOrderInr: z.number().int().min(0).max(50_000_000).optional().default(0),
+  maxUses: z.number().int().min(0).max(1_000_000).optional().default(0),
+  expiresAt: z.string().trim().max(20).optional().default(""),
+  isActive: z.boolean().optional().default(true),
+});
+
+app.post("/api/admin/coupons", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const parsed = couponSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid coupon." });
+    return;
+  }
+  if (parsed.data.discountType === "PERCENTAGE" && parsed.data.discountValue > 95) {
+    res.status(400).json({ error: "Percentage coupon cannot exceed 95%." });
+    return;
+  }
+  const db = loadDb();
+  const isDraft = parsed.data.mode === "draft";
+  const draft = isDraft ? ensureDraftState(db, req.authUser!.name) : null;
+  const targetList = draft ? (draft.coupons ?? (draft.coupons = [])) : db.coupons;
+  const codeUpper = parsed.data.code.toUpperCase();
+  if (targetList.some((c) => c.code.toUpperCase() === codeUpper)) {
+    res.status(409).json({ error: `Coupon code "${codeUpper}" already exists.` });
+    return;
+  }
+  if (!isDraft) {
+    pushCmsRevision(db, req.authUser!.name, "Before creating coupon", `Auto-saved before creating coupon ${codeUpper}`);
+  }
+  const ts = new Date().toISOString();
+  const { mode: _m, ...couponFields } = parsed.data;
+  void _m;
+  const coupon: CouponRecord = {
+    id: makeId("cpn"),
+    ...couponFields,
+    code: codeUpper,
+    usedCount: 0,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  targetList.unshift(coupon);
+  if (isDraft) touchDraft(db, req.authUser!.name, ts);
+  else db.cmsPublishedAt = ts;
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_CREATE_COUPON" : "CREATE_COUPON",
+    "COUPON",
+    coupon.id,
+    `${isDraft ? "Staged draft coupon" : "Created coupon"} ${coupon.code}`
+  );
+  saveDb(db);
+  res.status(201).json({ coupon, mode: parsed.data.mode, draftStatus: buildDraftStatus(db) });
+});
+
+app.put("/api/admin/coupons/:id", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const parsed = couponSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid coupon." });
+    return;
+  }
+  if (parsed.data.discountType === "PERCENTAGE" && parsed.data.discountValue > 95) {
+    res.status(400).json({ error: "Percentage coupon cannot exceed 95%." });
+    return;
+  }
+  const db = loadDb();
+  const isDraft = parsed.data.mode === "draft";
+  const draft = isDraft ? ensureDraftState(db, req.authUser!.name) : null;
+  const targetList = draft ? (draft.coupons ?? (draft.coupons = [])) : db.coupons;
+  const coupon = targetList.find((c) => c.id === req.params.id);
+  if (!coupon) {
+    res.status(404).json({ error: "Coupon not found." });
+    return;
+  }
+  const codeUpper = parsed.data.code.toUpperCase();
+  if (targetList.some((c) => c.id !== coupon.id && c.code.toUpperCase() === codeUpper)) {
+    res.status(409).json({ error: "Another coupon already uses that code." });
+    return;
+  }
+  if (!isDraft) {
+    pushCmsRevision(db, req.authUser!.name, "Before updating coupon", `Auto-saved before updating coupon ${coupon.code}`);
+  }
+  const ts = new Date().toISOString();
+  const { mode: _m, ...couponFields } = parsed.data;
+  void _m;
+  Object.assign(coupon, couponFields, { code: codeUpper, updatedAt: ts });
+  if (isDraft) touchDraft(db, req.authUser!.name, ts);
+  else db.cmsPublishedAt = ts;
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_UPDATE_COUPON" : "UPDATE_COUPON",
+    "COUPON",
+    coupon.id,
+    `${isDraft ? "Staged draft update for" : "Updated"} coupon ${coupon.code}`
+  );
+  saveDb(db);
+  res.json({ coupon, mode: parsed.data.mode, draftStatus: buildDraftStatus(db) });
+});
+
+app.delete("/api/admin/coupons/:id", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const isDraft = req.query.mode === "draft";
+  const db = loadDb();
+  const draft = isDraft ? ensureDraftState(db, req.authUser!.name) : null;
+  const targetList = draft ? (draft.coupons ?? (draft.coupons = [])) : db.coupons;
+  const idx = targetList.findIndex((c) => c.id === req.params.id);
+  if (idx === -1) {
+    res.status(404).json({ error: "Coupon not found." });
+    return;
+  }
+  if (!isDraft) {
+    pushCmsRevision(db, req.authUser!.name, "Before deleting coupon", `Auto-saved before deleting coupon ${targetList[idx].code}`);
+  }
+  const [removed] = targetList.splice(idx, 1);
+  const ts = new Date().toISOString();
+  if (isDraft) touchDraft(db, req.authUser!.name, ts);
+  else db.cmsPublishedAt = ts;
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_DELETE_COUPON" : "DELETE_COUPON",
+    "COUPON",
+    removed.id,
+    `${isDraft ? "Removed in draft" : "Deleted"} coupon ${removed.code}`
+  );
+  saveDb(db);
+  res.json({ ok: true, mode: isDraft ? "draft" : "live", draftStatus: buildDraftStatus(db) });
+});
+
+// Admin: Testimonials CRUD (supports live & draft staging)
+const testimonialSchema = z.object({
+  mode: z.enum(["live", "draft"]).optional().default("live"),
+  name: z.string().trim().min(2).max(100),
+  role: z.string().trim().max(100).optional().default(""),
+  company: z.string().trim().max(120).optional().default(""),
+  rating: z.number().int().min(1).max(5).optional().default(5),
+  quoteEn: z.string().trim().min(6).max(800),
+  quoteHi: z.string().trim().max(800).optional().default(""),
+  avatarUrl: z.string().trim().max(500).optional().default(""),
+  isFeatured: z.boolean().optional().default(true),
+  isPublished: z.boolean().optional().default(true),
+  sortOrder: z.number().int().min(1).max(200).optional(),
+});
+
+app.post("/api/admin/testimonials", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const parsed = testimonialSchema.safeParse(req.body);
+  if (!parsed.success || !isSafeAssetOrHttpUrl(parsed.data.avatarUrl)) {
+    res.status(400).json({ error: "Provide valid testimonial details and avatar URL." });
+    return;
+  }
+  const db = loadDb();
+  const isDraft = parsed.data.mode === "draft";
+  const draft = isDraft ? ensureDraftState(db, req.authUser!.name) : null;
+  const targetList = draft ? (draft.testimonials ?? (draft.testimonials = [])) : db.testimonials;
+  if (!isDraft) {
+    pushCmsRevision(db, req.authUser!.name, "Before adding testimonial", `Auto-saved before adding review by ${parsed.data.name}`);
+  }
+  const ts = new Date().toISOString();
+  const { mode: _m, ...fields } = parsed.data;
+  void _m;
+  const item: TestimonialRecord = {
+    id: makeId("tst"),
+    ...fields,
+    quoteHi: fields.quoteHi || fields.quoteEn,
+    sortOrder: fields.sortOrder ?? targetList.length + 1,
+    createdAt: ts,
+  };
+  targetList.push(item);
+  if (isDraft) touchDraft(db, req.authUser!.name, ts);
+  else db.cmsPublishedAt = ts;
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_CREATE_TESTIMONIAL" : "CREATE_TESTIMONIAL",
+    "TESTIMONIAL",
+    item.id,
+    `${isDraft ? "Staged draft" : "Added"} testimonial by ${item.name}`
+  );
+  saveDb(db);
+  res.status(201).json({ testimonial: item, mode: parsed.data.mode, draftStatus: buildDraftStatus(db) });
+});
+
+app.put("/api/admin/testimonials/:id", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const parsed = testimonialSchema.safeParse(req.body);
+  if (!parsed.success || !isSafeAssetOrHttpUrl(parsed.data.avatarUrl)) {
+    res.status(400).json({ error: "Invalid testimonial update." });
+    return;
+  }
+  const db = loadDb();
+  const isDraft = parsed.data.mode === "draft";
+  const draft = isDraft ? ensureDraftState(db, req.authUser!.name) : null;
+  const targetList = draft ? (draft.testimonials ?? (draft.testimonials = [])) : db.testimonials;
+  const item = targetList.find((t) => t.id === req.params.id);
+  if (!item) {
+    res.status(404).json({ error: "Testimonial not found." });
+    return;
+  }
+  if (!isDraft) {
+    pushCmsRevision(db, req.authUser!.name, "Before updating testimonial", `Auto-saved before updating review by ${item.name}`);
+  }
+  const { mode: _m, ...fields } = parsed.data;
+  void _m;
+  Object.assign(item, fields, { quoteHi: fields.quoteHi || fields.quoteEn });
+  const ts = new Date().toISOString();
+  if (isDraft) touchDraft(db, req.authUser!.name, ts);
+  else db.cmsPublishedAt = ts;
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_UPDATE_TESTIMONIAL" : "UPDATE_TESTIMONIAL",
+    "TESTIMONIAL",
+    item.id,
+    `${isDraft ? "Staged draft update for" : "Updated"} testimonial by ${item.name}`
+  );
+  saveDb(db);
+  res.json({ testimonial: item, mode: parsed.data.mode, draftStatus: buildDraftStatus(db) });
+});
+
+app.delete("/api/admin/testimonials/:id", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const isDraft = req.query.mode === "draft";
+  const db = loadDb();
+  const draft = isDraft ? ensureDraftState(db, req.authUser!.name) : null;
+  const targetList = draft ? (draft.testimonials ?? (draft.testimonials = [])) : db.testimonials;
+  const idx = targetList.findIndex((t) => t.id === req.params.id);
+  if (idx === -1) {
+    res.status(404).json({ error: "Testimonial not found." });
+    return;
+  }
+  if (!isDraft) {
+    pushCmsRevision(db, req.authUser!.name, "Before deleting testimonial", `Auto-saved before removing review by ${targetList[idx].name}`);
+  }
+  const [removed] = targetList.splice(idx, 1);
+  const ts = new Date().toISOString();
+  if (isDraft) touchDraft(db, req.authUser!.name, ts);
+  else db.cmsPublishedAt = ts;
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_DELETE_TESTIMONIAL" : "DELETE_TESTIMONIAL",
+    "TESTIMONIAL",
+    removed.id,
+    `${isDraft ? "Removed in draft" : "Deleted"} testimonial by ${removed.name}`
+  );
+  saveDb(db);
+  res.json({ ok: true, mode: isDraft ? "draft" : "live", draftStatus: buildDraftStatus(db) });
+});
+
+// Admin: Blog / Updates CRUD (supports live & draft staging)
+const blogSchema = z.object({
+  mode: z.enum(["live", "draft"]).optional().default("live"),
+  slug: z.string().trim().max(80).optional().default(""),
+  titleEn: z.string().trim().min(3).max(160),
+  titleHi: z.string().trim().max(160).optional().default(""),
+  excerptEn: z.string().trim().max(320).optional().default(""),
+  excerptHi: z.string().trim().max(320).optional().default(""),
+  bodyEn: z.string().trim().min(10).max(12000),
+  bodyHi: z.string().trim().max(12000).optional().default(""),
+  category: z.string().trim().max(60).optional().default("Updates"),
+  coverImageUrl: z.string().trim().max(500).optional().default(""),
+  videoUrl: z.string().trim().max(500).optional().default(""),
+  authorName: z.string().trim().max(100).optional().default("MD SHAHBAZ"),
+  status: z.enum(["DRAFT", "PUBLISHED"]).optional().default("PUBLISHED"),
+  seo: pageSeoSchema.optional(),
+});
+
+app.post("/api/admin/blog", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const parsed = blogSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid blog post." });
+    return;
+  }
+  if (!isSafeAssetOrHttpUrl(parsed.data.coverImageUrl) || !isSafeVideoUrl(parsed.data.videoUrl)) {
+    res.status(400).json({ error: "Cover image or video URL is not allowed." });
+    return;
+  }
+  const db = loadDb();
+  const isDraft = parsed.data.mode === "draft";
+  const draft = isDraft ? ensureDraftState(db, req.authUser!.name) : null;
+  const targetList = draft ? (draft.blogPosts ?? (draft.blogPosts = [])) : db.blogPosts;
+  if (!isDraft) {
+    pushCmsRevision(db, req.authUser!.name, "Before creating blog post", `Auto-saved before creating "${parsed.data.titleEn}"`);
+  }
+  const baseSlug = (parsed.data.slug || parsed.data.titleEn)
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60) || `post-${Date.now()}`;
+  let slug = baseSlug;
+  let i = 2;
+  while (targetList.some((b) => b.slug === slug)) {
+    slug = `${baseSlug}-${i}`;
+    i += 1;
+  }
+  const ts = new Date().toISOString();
+  const post: BlogPostRecord = {
+    id: makeId("post"),
+    slug,
+    titleEn: parsed.data.titleEn,
+    titleHi: parsed.data.titleHi || parsed.data.titleEn,
+    excerptEn: parsed.data.excerptEn || parsed.data.bodyEn.slice(0, 150),
+    excerptHi: parsed.data.excerptHi || (parsed.data.bodyHi || parsed.data.bodyEn).slice(0, 150),
+    bodyEn: parsed.data.bodyEn,
+    bodyHi: parsed.data.bodyHi || parsed.data.bodyEn,
+    category: parsed.data.category || "Updates",
+    coverImageUrl: parsed.data.coverImageUrl,
+    videoUrl: parsed.data.videoUrl,
+    authorName: parsed.data.authorName || req.authUser!.name,
+    status: parsed.data.status,
+    publishedAt: ts,
+    updatedAt: ts,
+    seo: parsed.data.seo || {
+      metaTitleEn: `${parsed.data.titleEn} | SHAHBAZ TECH LABS`,
+      metaTitleHi: `${parsed.data.titleHi || parsed.data.titleEn} | शहबाज़ टेक लैब्स`,
+      metaDescriptionEn: (parsed.data.excerptEn || parsed.data.bodyEn).slice(0, 155),
+      metaDescriptionHi: (parsed.data.excerptHi || parsed.data.bodyEn).slice(0, 155),
+      keywords: "",
+      ogImageUrl: parsed.data.coverImageUrl || "/assets/aistudio/IMG_20261223_213523_c17af352.jpg",
+      canonicalUrl: "",
+      noIndex: false,
+    },
+  };
+  targetList.unshift(post);
+  if (isDraft) touchDraft(db, req.authUser!.name, ts);
+  else db.cmsPublishedAt = ts;
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_CREATE_BLOG_POST" : "CREATE_BLOG_POST",
+    "BLOG",
+    post.id,
+    `${isDraft ? "Staged draft post" : "Created post"} "${post.titleEn}"`
+  );
+  saveDb(db);
+  res.status(201).json({ post, mode: parsed.data.mode, draftStatus: buildDraftStatus(db) });
+});
+
+app.put("/api/admin/blog/:id", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const parsed = blogSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid blog update." });
+    return;
+  }
+  if (!isSafeAssetOrHttpUrl(parsed.data.coverImageUrl) || !isSafeVideoUrl(parsed.data.videoUrl)) {
+    res.status(400).json({ error: "Cover image or video URL is not allowed." });
+    return;
+  }
+  const db = loadDb();
+  const isDraft = parsed.data.mode === "draft";
+  const draft = isDraft ? ensureDraftState(db, req.authUser!.name) : null;
+  const targetList = draft ? (draft.blogPosts ?? (draft.blogPosts = [])) : db.blogPosts;
+  const post = targetList.find((b) => b.id === req.params.id);
+  if (!post) {
+    res.status(404).json({ error: "Blog post not found." });
+    return;
+  }
+  if (!isDraft) {
+    pushCmsRevision(db, req.authUser!.name, "Before updating blog post", `Auto-saved before updating "${post.titleEn}"`);
+  }
+  const nextSlug = (parsed.data.slug || post.slug)
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+  if (nextSlug && !targetList.some((b) => b.id !== post.id && b.slug === nextSlug)) {
+    post.slug = nextSlug;
+  }
+  const ts = new Date().toISOString();
+  post.titleEn = parsed.data.titleEn;
+  post.titleHi = parsed.data.titleHi || parsed.data.titleEn;
+  post.excerptEn = parsed.data.excerptEn || parsed.data.bodyEn.slice(0, 150);
+  post.excerptHi = parsed.data.excerptHi || (parsed.data.bodyHi || parsed.data.bodyEn).slice(0, 150);
+  post.bodyEn = parsed.data.bodyEn;
+  post.bodyHi = parsed.data.bodyHi || parsed.data.bodyEn;
+  post.category = parsed.data.category || "Updates";
+  post.coverImageUrl = parsed.data.coverImageUrl;
+  post.videoUrl = parsed.data.videoUrl;
+  post.authorName = parsed.data.authorName || post.authorName;
+  post.status = parsed.data.status;
+  if (parsed.data.seo) post.seo = parsed.data.seo;
+  post.updatedAt = ts;
+  if (isDraft) touchDraft(db, req.authUser!.name, ts);
+  else db.cmsPublishedAt = ts;
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_UPDATE_BLOG_POST" : "UPDATE_BLOG_POST",
+    "BLOG",
+    post.id,
+    `${isDraft ? "Staged draft update for" : "Updated"} post "${post.titleEn}"`
+  );
+  saveDb(db);
+  res.json({ post, mode: parsed.data.mode, draftStatus: buildDraftStatus(db) });
+});
+
+app.delete("/api/admin/blog/:id", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const isDraft = req.query.mode === "draft";
+  const db = loadDb();
+  const draft = isDraft ? ensureDraftState(db, req.authUser!.name) : null;
+  const targetList = draft ? (draft.blogPosts ?? (draft.blogPosts = [])) : db.blogPosts;
+  const idx = targetList.findIndex((b) => b.id === req.params.id);
+  if (idx === -1) {
+    res.status(404).json({ error: "Blog post not found." });
+    return;
+  }
+  if (!isDraft) {
+    pushCmsRevision(db, req.authUser!.name, "Before deleting blog post", `Auto-saved before deleting "${targetList[idx].titleEn}"`);
+  }
+  const [removed] = targetList.splice(idx, 1);
+  const ts = new Date().toISOString();
+  if (isDraft) touchDraft(db, req.authUser!.name, ts);
+  else db.cmsPublishedAt = ts;
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_DELETE_BLOG_POST" : "DELETE_BLOG_POST",
+    "BLOG",
+    removed.id,
+    `${isDraft ? "Removed in draft" : "Deleted"} post "${removed.titleEn}"`
+  );
+  saveDb(db);
+  res.json({ ok: true, mode: isDraft ? "draft" : "live", draftStatus: buildDraftStatus(db) });
+});
+
+// Admin: Navigation Menu & Footer Config (supports live & draft staging)
+const navItemSchema = z.object({
+  id: z.string().trim().min(1).max(60),
+  labelEn: z.string().trim().min(1).max(40),
+  labelHi: z.string().trim().max(40).optional().default(""),
+  targetType: z.enum(["route", "page", "url"]),
+  target: z.string().trim().min(1).max(300),
+  isVisible: z.boolean(),
+  sortOrder: z.number().int().min(1).max(200),
+});
+
+app.put("/api/admin/navigation", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const schema = z.object({
+    mode: z.enum(["live", "draft"]).optional().default("live"),
+    items: z.array(navItemSchema).min(1).max(20),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid navigation items." });
+    return;
+  }
+  for (const item of parsed.data.items) {
+    if (item.targetType === "url" && !isSafeHttpUrl(item.target)) {
+      res.status(400).json({ error: `Navigation URL "${item.target}" must start with http:// or https://.` });
+      return;
+    }
+  }
+  const db = loadDb();
+  const isDraft = parsed.data.mode === "draft";
+  const nextNav = parsed.data.items.map((item, idx) => ({
+    ...item,
+    labelHi: item.labelHi || item.labelEn,
+    sortOrder: idx + 1,
+  }));
+  const ts = new Date().toISOString();
+  if (isDraft) {
+    const draft = ensureDraftState(db, req.authUser!.name);
+    draft.navigation = nextNav;
+    touchDraft(db, req.authUser!.name, ts);
+  } else {
+    pushCmsRevision(db, req.authUser!.name, "Before updating navigation", "Auto-saved before navigation menu change");
+    db.navigation = nextNav;
+    db.cmsPublishedAt = ts;
+  }
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_UPDATE_NAVIGATION" : "UPDATE_NAVIGATION",
+    "NAV",
+    "main",
+    `${isDraft ? "Staged draft" : "Updated"} ${nextNav.length} menu links`
+  );
+  saveDb(db);
+  res.json({ navigation: nextNav, mode: parsed.data.mode, draftStatus: buildDraftStatus(db) });
+});
+
+const footerSchema = z.object({
+  mode: z.enum(["live", "draft"]).optional().default("live"),
+  taglineEn: z.string().trim().max(180),
+  taglineHi: z.string().trim().max(180).optional().default(""),
+  copyrightEn: z.string().trim().max(180),
+  copyrightHi: z.string().trim().max(180).optional().default(""),
+  noteEn: z.string().trim().max(260).optional().default(""),
+  noteHi: z.string().trim().max(260).optional().default(""),
+  showSocials: z.boolean(),
+  showLanguageToggle: z.boolean(),
+  showDirections: z.boolean(),
+});
+
+app.put("/api/admin/footer", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const parsed = footerSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid footer config." });
+    return;
+  }
+  const db = loadDb();
+  const isDraft = parsed.data.mode === "draft";
+  const { mode: _m, ...fields } = parsed.data;
+  void _m;
+  const nextFooter: FooterConfig = {
+    ...fields,
+    taglineHi: fields.taglineHi || fields.taglineEn,
+    copyrightHi: fields.copyrightHi || fields.copyrightEn,
+    noteHi: fields.noteHi || fields.noteEn,
+  };
+  const ts = new Date().toISOString();
+  if (isDraft) {
+    const draft = ensureDraftState(db, req.authUser!.name);
+    draft.footer = nextFooter;
+    touchDraft(db, req.authUser!.name, ts);
+  } else {
+    pushCmsRevision(db, req.authUser!.name, "Before updating footer", "Auto-saved before footer customization");
+    db.footer = nextFooter;
+    db.cmsPublishedAt = ts;
+  }
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_UPDATE_FOOTER" : "UPDATE_FOOTER",
+    "FOOTER",
+    "main",
+    `${isDraft ? "Staged draft" : "Updated"} footer copy & visibility toggles`
+  );
+  saveDb(db);
+  res.json({ footer: nextFooter, mode: parsed.data.mode, draftStatus: buildDraftStatus(db) });
+});
+
+// Admin: Services CRUD (supports live & draft staging)
 const serviceSchema = z.object({
+  mode: z.enum(["live", "draft"]).optional().default("live"),
   id: z.string().optional(),
   titleEn: z.string().trim().min(2).max(120),
   titleHi: z.string().trim().min(2).max(120),
@@ -1401,46 +3954,93 @@ app.post("/api/admin/services", requireAdmin, (req: AuthedRequest, res: Response
     return;
   }
   const db = loadDb();
-  const slug = parsed.data.titleEn.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-  if (parsed.data.id) {
-    const existing = db.services.find((s) => s.id === parsed.data.id);
+  const isDraft = parsed.data.mode === "draft";
+  const draft = isDraft ? ensureDraftState(db, req.authUser!.name) : null;
+  const targetList = draft ? (draft.services ?? (draft.services = [])) : db.services;
+  const { mode: _m, ...fields } = parsed.data;
+  void _m;
+  const slug = fields.titleEn.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const ts = new Date().toISOString();
+  if (fields.id) {
+    const existing = targetList.find((s) => s.id === fields.id);
     if (!existing) {
       res.status(404).json({ error: "Service not found." });
       return;
     }
-    Object.assign(existing, parsed.data, { slug });
-    addAuditLog(db, req.authUser!.name, "UPDATE_SERVICE", "SERVICE", existing.id, existing.titleEn);
+    if (!isDraft) {
+      pushCmsRevision(db, req.authUser!.name, "Before updating service", `Auto-saved before updating "${existing.titleEn}"`);
+    }
+    Object.assign(existing, fields, { slug });
+    if (isDraft) touchDraft(db, req.authUser!.name, ts);
+    else db.cmsPublishedAt = ts;
+    addAuditLog(
+      db,
+      req.authUser!.name,
+      isDraft ? "DRAFT_UPDATE_SERVICE" : "UPDATE_SERVICE",
+      "SERVICE",
+      existing.id,
+      existing.titleEn
+    );
     saveDb(db);
-    res.json({ service: existing });
+    res.json({ service: existing, mode: parsed.data.mode, draftStatus: buildDraftStatus(db) });
     return;
   }
-  const item = {
-    ...parsed.data,
+  if (!isDraft) {
+    pushCmsRevision(db, req.authUser!.name, "Before creating service", `Auto-saved before creating "${fields.titleEn}"`);
+  }
+  const item: ServiceItem = {
+    ...fields,
     id: makeId("srv"),
     slug: slug || makeId("srv"),
-    sortOrder: db.services.length + 1,
+    sortOrder: targetList.length + 1,
   };
-  db.services.push(item);
-  addAuditLog(db, req.authUser!.name, "CREATE_SERVICE", "SERVICE", item.id, item.titleEn);
+  targetList.push(item);
+  if (isDraft) touchDraft(db, req.authUser!.name, ts);
+  else db.cmsPublishedAt = ts;
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_CREATE_SERVICE" : "CREATE_SERVICE",
+    "SERVICE",
+    item.id,
+    item.titleEn
+  );
   saveDb(db);
-  res.status(201).json({ service: item });
+  res.status(201).json({ service: item, mode: parsed.data.mode, draftStatus: buildDraftStatus(db) });
 });
 
 app.delete("/api/admin/services/:id", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const isDraft = req.query.mode === "draft";
   const db = loadDb();
-  const idx = db.services.findIndex((s) => s.id === req.params.id);
+  const draft = isDraft ? ensureDraftState(db, req.authUser!.name) : null;
+  const targetList = draft ? (draft.services ?? (draft.services = [])) : db.services;
+  const idx = targetList.findIndex((s) => s.id === req.params.id);
   if (idx === -1) {
     res.status(404).json({ error: "Service not found." });
     return;
   }
-  const [removed] = db.services.splice(idx, 1);
-  addAuditLog(db, req.authUser!.name, "DELETE_SERVICE", "SERVICE", removed.id, removed.titleEn);
+  if (!isDraft) {
+    pushCmsRevision(db, req.authUser!.name, "Before deleting service", `Auto-saved before removing "${targetList[idx].titleEn}"`);
+  }
+  const [removed] = targetList.splice(idx, 1);
+  const ts = new Date().toISOString();
+  if (isDraft) touchDraft(db, req.authUser!.name, ts);
+  else db.cmsPublishedAt = ts;
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_DELETE_SERVICE" : "DELETE_SERVICE",
+    "SERVICE",
+    removed.id,
+    removed.titleEn
+  );
   saveDb(db);
-  res.json({ ok: true });
+  res.json({ ok: true, mode: isDraft ? "draft" : "live", draftStatus: buildDraftStatus(db) });
 });
 
-// Admin: Pricing Plans CRUD
+// Admin: Pricing Plans CRUD (supports live & draft staging)
 const pricingSchema = z.object({
+  mode: z.enum(["live", "draft"]).optional().default("live"),
   id: z.string().optional(),
   nameEn: z.string().trim().min(2).max(100),
   nameHi: z.string().trim().min(2).max(100),
@@ -1464,73 +4064,475 @@ app.post("/api/admin/pricing", requireAdmin, (req: AuthedRequest, res: Response)
     return;
   }
   const db = loadDb();
-  if (parsed.data.id) {
-    const existing = db.pricingPlans.find((p) => p.id === parsed.data.id);
+  const isDraft = parsed.data.mode === "draft";
+  const draft = isDraft ? ensureDraftState(db, req.authUser!.name) : null;
+  const targetList = draft ? (draft.pricingPlans ?? (draft.pricingPlans = [])) : db.pricingPlans;
+  const { mode: _m, ...fields } = parsed.data;
+  void _m;
+  const ts = new Date().toISOString();
+  if (fields.id) {
+    const existing = targetList.find((p) => p.id === fields.id);
     if (!existing) {
       res.status(404).json({ error: "Plan not found." });
       return;
     }
-    Object.assign(existing, parsed.data);
-    addAuditLog(db, req.authUser!.name, "UPDATE_PLAN", "PRICING", existing.id, existing.nameEn);
+    if (!isDraft) {
+      pushCmsRevision(db, req.authUser!.name, "Before updating pricing plan", `Auto-saved before updating "${existing.nameEn}"`);
+    }
+    Object.assign(existing, fields);
+    if (isDraft) touchDraft(db, req.authUser!.name, ts);
+    else db.cmsPublishedAt = ts;
+    addAuditLog(
+      db,
+      req.authUser!.name,
+      isDraft ? "DRAFT_UPDATE_PLAN" : "UPDATE_PLAN",
+      "PRICING",
+      existing.id,
+      existing.nameEn
+    );
     saveDb(db);
-    res.json({ plan: existing });
+    res.json({ plan: existing, mode: parsed.data.mode, draftStatus: buildDraftStatus(db) });
     return;
   }
-  const plan = {
-    ...parsed.data,
+  if (!isDraft) {
+    pushCmsRevision(db, req.authUser!.name, "Before creating pricing plan", `Auto-saved before creating "${fields.nameEn}"`);
+  }
+  const plan: PricingPlan = {
+    ...fields,
     id: makeId("plan"),
-    sortOrder: db.pricingPlans.length + 1,
+    sortOrder: targetList.length + 1,
   };
-  db.pricingPlans.push(plan);
-  addAuditLog(db, req.authUser!.name, "CREATE_PLAN", "PRICING", plan.id, plan.nameEn);
+  targetList.push(plan);
+  if (isDraft) touchDraft(db, req.authUser!.name, ts);
+  else db.cmsPublishedAt = ts;
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_CREATE_PLAN" : "CREATE_PLAN",
+    "PRICING",
+    plan.id,
+    plan.nameEn
+  );
   saveDb(db);
-  res.status(201).json({ plan });
+  res.status(201).json({ plan, mode: parsed.data.mode, draftStatus: buildDraftStatus(db) });
 });
 
 app.delete("/api/admin/pricing/:id", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const isDraft = req.query.mode === "draft";
   const db = loadDb();
-  const idx = db.pricingPlans.findIndex((p) => p.id === req.params.id);
+  const draft = isDraft ? ensureDraftState(db, req.authUser!.name) : null;
+  const targetList = draft ? (draft.pricingPlans ?? (draft.pricingPlans = [])) : db.pricingPlans;
+  const idx = targetList.findIndex((p) => p.id === req.params.id);
   if (idx === -1) {
     res.status(404).json({ error: "Plan not found." });
     return;
   }
-  const [removed] = db.pricingPlans.splice(idx, 1);
-  addAuditLog(db, req.authUser!.name, "DELETE_PLAN", "PRICING", removed.id, removed.nameEn);
+  if (!isDraft) {
+    pushCmsRevision(db, req.authUser!.name, "Before deleting pricing plan", `Auto-saved before removing "${targetList[idx].nameEn}"`);
+  }
+  const [removed] = targetList.splice(idx, 1);
+  const ts = new Date().toISOString();
+  if (isDraft) touchDraft(db, req.authUser!.name, ts);
+  else db.cmsPublishedAt = ts;
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    isDraft ? "DRAFT_DELETE_PLAN" : "DELETE_PLAN",
+    "PRICING",
+    removed.id,
+    removed.nameEn
+  );
   saveDb(db);
-  res.json({ ok: true });
+  res.json({ ok: true, mode: isDraft ? "draft" : "live", draftStatus: buildDraftStatus(db) });
 });
 
-// Admin: Portfolio CRUD + Concept Demo Seeder
+// Admin: Portfolio & Completed Project Upload System CRUD + Concept Demo Seeder
+const projectFileRecordSchema = z.object({
+  id: z.string().trim().min(1).max(60),
+  filename: z.string().trim().min(1).max(160),
+  originalName: z.string().trim().min(1).max(160),
+  mimeType: z.string().trim().min(1).max(80),
+  sizeBytes: z.number().int().min(1).max(20_000_000),
+  uploadedAt: z.string().trim().max(40),
+});
+
 const portfolioSchema = z.object({
   id: z.string().optional(),
   titleEn: z.string().trim().min(2).max(140),
   titleHi: z.string().trim().min(2).max(140),
   category: z.string().trim().min(2).max(60),
-  summaryEn: z.string().trim().min(4).max(600),
-  summaryHi: z.string().trim().min(4).max(600),
+  summaryEn: z.string().trim().min(4).max(3000),
+  summaryHi: z.string().trim().min(4).max(3000),
   techStack: z.array(z.string().trim().min(1)).default([]),
-  liveUrl: z.string().trim().max(300).default(""),
+  liveUrl: z.string().trim().max(1200).default(""),
   isPlaceholder: z.boolean().default(false),
   isPublished: z.boolean().default(true),
   demoType: z.enum(["WEBSITE", "GAME", "APP", "EXTERNAL"]).optional(),
   demoKey: z.string().trim().max(60).optional(),
-  thumbnailUrl: z.string().trim().max(350).optional(),
-  screenshots: z.array(z.string().trim().max(350)).max(10).optional(),
+  thumbnailUrl: z.string().trim().max(1200).optional(),
+  screenshots: z.array(z.string().trim().max(1200)).max(15).optional(),
   isConceptDemo: z.boolean().optional(),
+  // Completed Project Upload System fields
+  isCompletedProject: z.boolean().optional(),
+  customerName: z.string().trim().max(120).optional(),
+  projectCategory: z.enum(["Website", "App", "Game", "Other"]).optional(),
+  demoUrl: z.string().trim().max(1200).optional(),
+  priceInr: z.number().min(0).max(50_000_000).optional(),
+  showPricePublicly: z.boolean().optional(),
+  completionDate: z.string().trim().max(30).optional(),
+  paymentStatus: z.enum(["PENDING", "PARTIALLY_PAID", "PAID"]).optional(),
+  projectStatus: z.enum(["COMPLETED", "PUBLISHED", "UNPUBLISHED", "PRIVATE"]).optional(),
+  isFeatured: z.boolean().optional(),
+  projectFiles: z.array(projectFileRecordSchema).max(20).optional(),
 });
+
+function isPrivateOrReservedIpv4(ip: string): boolean {
+  const parts = ip.split(".").map((p) => Number(p));
+  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a, b, c] = parts;
+  if (a === 0) return true; // 0.0.0.0/8
+  if (a === 10) return true; // 10.0.0.0/8
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
+  if (a === 127) return true; // 127.0.0.0/8 loopback
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local & metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24
+  if (a === 192 && b === 0 && c === 2) return true; // 192.0.2.0/24 TEST-NET-1
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15
+  if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
+  if (a >= 224) return true; // multicast & reserved
+  return false;
+}
+
+function isPrivateOrReservedIp(rawIp: string): boolean {
+  const cleaned = rawIp.replace(/^\[|\]$/g, "").split("%")[0].trim().toLowerCase();
+  const ver = net.isIP(cleaned);
+  if (ver === 4) {
+    return isPrivateOrReservedIpv4(cleaned);
+  }
+  if (ver === 6) {
+    if (cleaned === "::" || cleaned === "::1") return true;
+    if (cleaned.startsWith("::ffff:")) {
+      const mapped = cleaned.slice(7);
+      if (net.isIP(mapped) === 4) return isPrivateOrReservedIpv4(mapped);
+    }
+    if (cleaned.startsWith("fc") || cleaned.startsWith("fd")) return true; // ULA fc00::/7
+    if (/^fe[89ab]/.test(cleaned)) return true; // fe80::/10 link-local
+    if (cleaned.startsWith("ff")) return true; // multicast
+    if (cleaned.startsWith("2001:db8:")) return true; // documentation
+    return false;
+  }
+  return true;
+}
+
+function isDisallowedHostname(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (!host) return true;
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".arpa")
+  ) {
+    return true;
+  }
+  if (net.isIP(host) !== 0 && isPrivateOrReservedIp(host)) {
+    return true;
+  }
+  return false;
+}
+
+async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
+  const parsed = new URL(rawUrl.trim());
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Only http:// or https:// website URLs are allowed.");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("Embedded URL credentials are not permitted.");
+  }
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (isDisallowedHostname(hostname)) {
+    throw new Error("Local or private network addresses cannot be fetched.");
+  }
+  if (net.isIP(hostname) === 0) {
+    const records = await dns.lookup(hostname, { all: true, verbatim: true });
+    if (!records || records.length === 0) {
+      throw new Error("Could not resolve website domain.");
+    }
+    for (const rec of records) {
+      if (isPrivateOrReservedIp(rec.address)) {
+        throw new Error("Website resolves to a restricted network address.");
+      }
+    }
+  }
+  return parsed;
+}
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) && code > 0 && code < 0x10ffff
+        ? String.fromCodePoint(code)
+        : "";
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code < 0x10ffff
+        ? String.fromCodePoint(code)
+        : "";
+    })
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function parseTagAttrs(tagSource: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const attrRe = /([a-zA-Z0-9:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+  let match: RegExpExecArray | null;
+  while ((match = attrRe.exec(tagSource)) !== null) {
+    const key = match[1].toLowerCase();
+    const val = match[2] ?? match[3] ?? match[4] ?? "";
+    attrs[key] = val;
+  }
+  return attrs;
+}
+
+function extractWebsiteMetadataFromHtml(html: string, finalUrl: string) {
+  let ogTitle = "";
+  let twitterTitle = "";
+  let metaDesc = "";
+  let ogDesc = "";
+  let ogImage = "";
+  let twitterImage = "";
+  let iconHref = "";
+
+  const metaTags = html.match(/<meta\b[^>]{1,1000}>/gi) || [];
+  for (const tag of metaTags) {
+    const attrs = parseTagAttrs(tag);
+    const content = (attrs.content || "").trim();
+    if (!content) continue;
+    const key = (attrs.property || attrs.name || "").toLowerCase().trim();
+    if (!ogTitle && key === "og:title") ogTitle = content;
+    else if (!twitterTitle && key === "twitter:title") twitterTitle = content;
+    else if (!ogDesc && key === "og:description") ogDesc = content;
+    else if (!metaDesc && (key === "description" || key === "twitter:description")) metaDesc = content;
+    else if (!ogImage && (key === "og:image" || key === "og:image:secure_url" || key === "og:image:url")) {
+      ogImage = content;
+    } else if (!twitterImage && (key === "twitter:image" || key === "twitter:image:src")) {
+      twitterImage = content;
+    }
+  }
+
+  if (!ogImage && !twitterImage) {
+    const linkTags = html.match(/<link\b[^>]{1,1000}>/gi) || [];
+    for (const tag of linkTags) {
+      const attrs = parseTagAttrs(tag);
+      const rel = (attrs.rel || "").toLowerCase();
+      if (rel.includes("icon") && attrs.href) {
+        iconHref = attrs.href.trim();
+        break;
+      }
+    }
+  }
+
+  const titleMatch = html.match(/<title\b[^>]*>([\s\S]{1,400}?)<\/title>/i);
+  const rawTitle = ogTitle || twitterTitle || (titleMatch ? titleMatch[1] : "");
+  const cleanTitle = decodeHtmlEntities(rawTitle.replace(/<[^>]*>/g, "")).slice(0, 140);
+  const cleanDescription = decodeHtmlEntities((ogDesc || metaDesc).replace(/<[^>]*>/g, "")).slice(0, 500);
+
+  let resolvedImage = "";
+  const candidateImage = ogImage || twitterImage || iconHref;
+  if (candidateImage) {
+    try {
+      const resolved = new URL(decodeHtmlEntities(candidateImage), finalUrl);
+      if (
+        (resolved.protocol === "http:" || resolved.protocol === "https:") &&
+        !isDisallowedHostname(resolved.hostname)
+      ) {
+        resolvedImage = resolved.toString().slice(0, 1200);
+      }
+    } catch {
+      resolvedImage = "";
+    }
+  }
+
+  return {
+    title: cleanTitle,
+    description: cleanDescription,
+    imageUrl: resolvedImage,
+  };
+}
+
+async function fetchWebsiteMetadataSecurely(rawUrl: string) {
+  let currentUrl = (await assertSafePublicUrl(rawUrl)).toString();
+  let response: globalThis.Response | null = null;
+  const maxRedirects = 3;
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    await assertSafePublicUrl(currentUrl);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6500);
+    try {
+      response = await fetch(currentUrl, {
+        method: "GET",
+        redirect: "manual",
+        signal: controller.signal,
+        headers: {
+          "User-Agent": "Mozilla/5.0 (compatible; ShahbazTechLabsPreview/1.0)",
+          Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+        },
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location");
+      await response.body?.cancel().catch(() => {});
+      if (!location || hop === maxRedirects) {
+        throw new Error("Website redirected too many times.");
+      }
+      const nextUrl = new URL(location, currentUrl).toString();
+      currentUrl = (await assertSafePublicUrl(nextUrl)).toString();
+      continue;
+    }
+    break;
+  }
+
+  if (!response || !response.ok) {
+    throw new Error(`Website responded with HTTP ${response?.status || "error"}.`);
+  }
+
+  const contentType = (response.headers.get("content-type") || "").toLowerCase();
+  if (contentType && !contentType.includes("text/html") && !contentType.includes("application/xhtml")) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error("URL did not return an HTML webpage.");
+  }
+
+  const xFrameOptions = (response.headers.get("x-frame-options") || "").trim();
+  const cspHeader = (response.headers.get("content-security-policy") || "").toLowerCase();
+  const cspRestrictsFrame =
+    cspHeader.includes("frame-ancestors") && !cspHeader.includes("frame-ancestors *");
+  const iframeBlocked = Boolean(xFrameOptions) || cspRestrictsFrame;
+
+  const reader = response.body?.getReader();
+  const maxBytes = 512 * 1024;
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  if (reader) {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        const remaining = maxBytes - totalBytes;
+        if (remaining <= 0) {
+          await reader.cancel().catch(() => {});
+          break;
+        }
+        chunks.push(value.byteLength > remaining ? value.subarray(0, remaining) : value);
+        totalBytes += Math.min(value.byteLength, remaining);
+      }
+    }
+  }
+
+  const html = Buffer.concat(chunks.map((c) => Buffer.from(c))).toString("utf8");
+  const parsed = extractWebsiteMetadataFromHtml(html, currentUrl);
+  const finalParsed = new URL(currentUrl);
+  return {
+    title: parsed.title,
+    description: parsed.description,
+    imageUrl: parsed.imageUrl,
+    finalUrl: currentUrl,
+    hostname: finalParsed.hostname,
+    iframeBlocked,
+  };
+}
 
 function validatePortfolioUrls(data: z.infer<typeof portfolioSchema>): string | null {
   if (data.liveUrl && !isSafeHttpUrl(data.liveUrl)) {
-    return "Live URL must start with http:// or https://.";
+    return "Customer Live URL must start with http:// or https://.";
+  }
+  if (data.demoUrl && !isSafeHttpUrl(data.demoUrl)) {
+    return "Demo / Preview URL must start with http:// or https://.";
   }
   if (data.thumbnailUrl && !isSafeAssetOrHttpUrl(data.thumbnailUrl)) {
-    return "Thumbnail URL must be http(s) or a valid local /src/assets/images/ path.";
+    return "Thumbnail URL must be http(s) or a valid local uploaded/asset path.";
   }
   if (data.screenshots && data.screenshots.some((u) => u && !isSafeAssetOrHttpUrl(u))) {
-    return "All screenshot URLs must be http(s) or valid local /src/assets/images/ paths.";
+    return "All screenshot URLs must be http(s) or valid local uploaded/asset paths.";
   }
   return null;
 }
+
+function normalizePortfolioPayload(data: z.infer<typeof portfolioSchema>) {
+  const cleanShots = Array.from(
+    new Set((data.screenshots || []).map((u) => u.trim()).filter(Boolean))
+  );
+  let effectivePublished = data.isPublished;
+  if (data.projectStatus === "PUBLISHED") {
+    effectivePublished = true;
+  } else if (data.projectStatus === "UNPUBLISHED" || data.projectStatus === "PRIVATE") {
+    effectivePublished = false;
+  }
+  return {
+    ...data,
+    screenshots: cleanShots.length
+      ? cleanShots
+      : data.thumbnailUrl?.trim()
+        ? [data.thumbnailUrl.trim()]
+        : [],
+    isPublished: effectivePublished,
+  };
+}
+
+const fetchUrlMetadataSchema = z.object({
+  url: z.string().trim().min(4).max(1200),
+});
+
+app.post("/api/admin/portfolio/fetch-url-metadata", requireAdmin, async (req: AuthedRequest, res: Response) => {
+  const parsed = fetchUrlMetadataSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ ok: false, error: "Please enter a valid website URL." });
+    return;
+  }
+  const rawInput = /^https?:\/\//i.test(parsed.data.url)
+    ? parsed.data.url
+    : `https://${parsed.data.url}`;
+  try {
+    await assertSafePublicUrl(rawInput);
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "URL is not allowed.",
+    });
+    return;
+  }
+  try {
+    const metadata = await fetchWebsiteMetadataSecurely(rawInput);
+    res.json({ ok: true, metadata });
+  } catch (err) {
+    res.json({
+      ok: false,
+      error:
+        err instanceof Error
+          ? `${err.message} You can still enter the project title and upload a thumbnail manually.`
+          : "Automatic preview fetch was blocked by the target site. Please enter the title and upload an image manually.",
+    });
+  }
+});
 
 app.post("/api/admin/portfolio", requireAdmin, (req: AuthedRequest, res: Response) => {
   const parsed = portfolioSchema.safeParse(req.body);
@@ -1543,24 +4545,34 @@ app.post("/api/admin/portfolio", requireAdmin, (req: AuthedRequest, res: Respons
     res.status(400).json({ error: urlErr });
     return;
   }
+  const normalized = normalizePortfolioPayload(parsed.data);
   const db = loadDb();
-  const slug = parsed.data.titleEn.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-  if (parsed.data.id) {
-    const existing = db.portfolio.find((p) => p.id === parsed.data.id);
+  const baseSlug =
+    normalized.titleEn
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "") || makeId("pf");
+  let slug = baseSlug;
+  let counter = 2;
+  while (db.portfolio.some((p) => p.slug === slug && p.id !== normalized.id)) {
+    slug = `${baseSlug}-${counter++}`;
+  }
+  if (normalized.id) {
+    const existing = db.portfolio.find((p) => p.id === normalized.id);
     if (!existing) {
       res.status(404).json({ error: "Portfolio item not found." });
       return;
     }
-    Object.assign(existing, parsed.data, { slug: slug || existing.slug });
+    Object.assign(existing, normalized, { slug });
     addAuditLog(db, req.authUser!.name, "UPDATE_PORTFOLIO", "PORTFOLIO", existing.id, existing.titleEn);
     saveDb(db);
     res.json({ item: existing });
     return;
   }
   const item = {
-    ...parsed.data,
+    ...normalized,
     id: makeId("pf"),
-    slug: slug || makeId("pf"),
+    slug,
     sortOrder: db.portfolio.length + 1,
   };
   db.portfolio.push(item);
@@ -1586,10 +4598,20 @@ app.put("/api/admin/portfolio/:id", requireAdmin, (req: AuthedRequest, res: Resp
     res.status(404).json({ error: "Portfolio item not found." });
     return;
   }
-  const slug = parsed.data.titleEn.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-  const { id: _ignoredId, ...fields } = parsed.data;
+  const normalized = normalizePortfolioPayload(parsed.data);
+  const baseSlug =
+    normalized.titleEn
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "") || existing.slug;
+  let slug = baseSlug;
+  let counter = 2;
+  while (db.portfolio.some((p) => p.slug === slug && p.id !== existing.id)) {
+    slug = `${baseSlug}-${counter++}`;
+  }
+  const { id: _ignoredId, ...fields } = normalized;
   void _ignoredId;
-  Object.assign(existing, fields, { slug: slug || existing.slug });
+  Object.assign(existing, fields, { slug });
   addAuditLog(db, req.authUser!.name, "UPDATE_PORTFOLIO", "PORTFOLIO", existing.id, existing.titleEn);
   saveDb(db);
   res.json({ item: existing });
@@ -2520,31 +5542,149 @@ app.delete("/api/admin/chatbot-kb/:id", requireAdmin, (req: AuthedRequest, res: 
   res.json({ ok: true });
 });
 
-// Admin: JSON Backup Export (excludes password hashes!)
+// Admin: JSON Backup Export, Server Backup Snapshots & Safe Restore
 app.get("/api/admin/backup", requireAdmin, (req: AuthedRequest, res: Response) => {
   const db = loadDb();
-  const sanitized = {
-    exportedAt: new Date().toISOString(),
-    exportedBy: req.authUser!.name,
-    brand: "SHAHBAZ TECH LABS",
-    users: db.users.map(toPublicUser),
-    settings: db.settings,
-    sections: db.sections,
-    services: db.services,
-    pricingPlans: db.pricingPlans,
-    portfolio: db.portfolio,
-    enquiries: db.enquiries,
-    projects: db.projects,
-    invoices: db.invoices,
-    payments: db.payments,
-    chatbotKb: db.chatbotKb,
-    notifications: db.notifications,
-    auditLogs: db.auditLogs,
-  };
+  const sanitized = buildSanitizedBackupPayload(db, req.authUser!.name);
   addAuditLog(db, req.authUser!.name, "EXPORT_BACKUP", "SYSTEM", "backup", "Exported sanitized JSON backup.");
   saveDb(db);
   res.setHeader("Content-Disposition", 'attachment; filename="shahbaz-tech-labs-backup.json"');
   res.json(sanitized);
+});
+
+app.get("/api/admin/backups", requireAdmin, (_req: AuthedRequest, res: Response) => {
+  res.json({ backups: listServerBackups() });
+});
+
+app.post("/api/admin/backup/create", requireAdmin, (req: AuthedRequest, res: Response) => {
+  try {
+    const db = loadDb();
+    const info = writeServerBackupFile(db, req.authUser!.name, "db.backup");
+    addAuditLog(db, req.authUser!.name, "CREATE_SERVER_BACKUP", "SYSTEM", info.filename, `Saved server backup ${info.filename}`);
+    saveDb(db);
+    res.status(201).json({ backup: info, backups: listServerBackups() });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Could not create server backup." });
+  }
+});
+
+const restoreBackupSchema = z.object({
+  filename: z.string().trim().max(120).optional(),
+  backup: z.record(z.string(), z.unknown()).optional(),
+});
+
+app.post("/api/admin/backup/restore", requireAdmin, (req: AuthedRequest, res: Response) => {
+  const parsed = restoreBackupSchema.safeParse(req.body);
+  if (!parsed.success || (!parsed.data.filename && !parsed.data.backup)) {
+    res.status(400).json({ error: "Provide a backup filename or uploaded JSON backup object." });
+    return;
+  }
+
+  let incoming: Record<string, unknown> | null = null;
+  let sourceLabel = "uploaded-json";
+
+  if (parsed.data.filename) {
+    const targetPath = resolveSafeChildPath(BACKUPS_DIR, parsed.data.filename);
+    if (!targetPath || !parsed.data.filename.endsWith(".json") || !fs.existsSync(targetPath)) {
+      res.status(404).json({ error: "Backup file not found." });
+      return;
+    }
+    try {
+      const raw = fs.readFileSync(targetPath, "utf8");
+      const jsonVal = JSON.parse(raw);
+      if (!jsonVal || typeof jsonVal !== "object" || Array.isArray(jsonVal)) {
+        res.status(400).json({ error: "Selected backup file is not a valid JSON object." });
+        return;
+      }
+      incoming = jsonVal as Record<string, unknown>;
+      sourceLabel = parsed.data.filename;
+    } catch {
+      res.status(400).json({ error: "Selected backup file could not be parsed." });
+      return;
+    }
+  } else if (parsed.data.backup) {
+    incoming = parsed.data.backup;
+  }
+
+  if (!incoming) {
+    res.status(400).json({ error: "Invalid backup payload." });
+    return;
+  }
+
+  // Validate that at least one core collection exists so arbitrary JSON can never corrupt the DB
+  const hasCoreCollection =
+    Array.isArray(incoming.sections) ||
+    Array.isArray(incoming.settings) ||
+    Array.isArray(incoming.portfolio) ||
+    Array.isArray(incoming.services);
+  if (!hasCoreCollection) {
+    res.status(400).json({ error: "Backup JSON does not contain valid SHAHBAZ TECH LABS collections." });
+    return;
+  }
+
+  const db = loadDb();
+  let safetyBackup: ServerBackupInfo | null = null;
+  try {
+    safetyBackup = writeServerBackupFile(db, req.authUser!.name, "pre-restore");
+  } catch {
+    res.status(500).json({ error: "Failed to create automatic pre-restore safety backup. Restore aborted." });
+    return;
+  }
+
+  // Strictly preserve authentication credentials (password hashes & reset tokens) so Admin is never locked out.
+  if (Array.isArray(incoming.settings)) db.settings = incoming.settings as DatabaseSchema["settings"];
+  if (Array.isArray(incoming.sections)) db.sections = incoming.sections as DatabaseSchema["sections"];
+  if (Array.isArray(incoming.pages)) db.pages = incoming.pages as DatabaseSchema["pages"];
+  if (incoming.theme && typeof incoming.theme === "object" && !Array.isArray(incoming.theme)) {
+    const tCheck = themeSchema.safeParse({ ...incoming.theme, mode: "live" });
+    if (tCheck.success) {
+      const { mode: _m, ...tf } = tCheck.data;
+      void _m;
+      db.theme = { ...tf, updatedAt: new Date().toISOString() };
+    }
+  }
+  if (Array.isArray(incoming.mediaAssets)) db.mediaAssets = incoming.mediaAssets as DatabaseSchema["mediaAssets"];
+  if (Array.isArray(incoming.navigation)) db.navigation = incoming.navigation as DatabaseSchema["navigation"];
+  if (incoming.footer && typeof incoming.footer === "object" && !Array.isArray(incoming.footer)) {
+    db.footer = { ...db.footer, ...(incoming.footer as Partial<DatabaseSchema["footer"]>) };
+  }
+  if (Array.isArray(incoming.offers)) db.offers = incoming.offers as DatabaseSchema["offers"];
+  if (Array.isArray(incoming.coupons)) db.coupons = incoming.coupons as DatabaseSchema["coupons"];
+  if (Array.isArray(incoming.testimonials)) db.testimonials = incoming.testimonials as DatabaseSchema["testimonials"];
+  if (Array.isArray(incoming.blogPosts)) db.blogPosts = incoming.blogPosts as DatabaseSchema["blogPosts"];
+  if (Array.isArray(incoming.services)) db.services = incoming.services as DatabaseSchema["services"];
+  if (Array.isArray(incoming.pricingPlans)) db.pricingPlans = incoming.pricingPlans as DatabaseSchema["pricingPlans"];
+  if (Array.isArray(incoming.portfolio)) db.portfolio = incoming.portfolio as DatabaseSchema["portfolio"];
+  if (Array.isArray(incoming.enquiries)) db.enquiries = incoming.enquiries as DatabaseSchema["enquiries"];
+  if (Array.isArray(incoming.projects)) db.projects = incoming.projects as DatabaseSchema["projects"];
+  if (Array.isArray(incoming.invoices)) db.invoices = incoming.invoices as DatabaseSchema["invoices"];
+  if (Array.isArray(incoming.payments)) db.payments = incoming.payments as DatabaseSchema["payments"];
+  if (Array.isArray(incoming.chatbotKb)) db.chatbotKb = incoming.chatbotKb as DatabaseSchema["chatbotKb"];
+  if (Array.isArray(incoming.notifications)) db.notifications = incoming.notifications as DatabaseSchema["notifications"];
+  if (typeof incoming.invoiceSeq === "number" && incoming.invoiceSeq >= 1) {
+    db.invoiceSeq = Math.floor(incoming.invoiceSeq);
+  }
+  if (!Array.isArray(db.pages) || db.pages.length === 0) {
+    db.pages = createInitialPages();
+  }
+  db.cmsDraft = null;
+  db.cmsPublishedAt = new Date().toISOString();
+
+  addAuditLog(
+    db,
+    req.authUser!.name,
+    "RESTORE_BACKUP",
+    "SYSTEM",
+    sourceLabel,
+    `Restored data from "${sourceLabel}" (credentials preserved; safety copy: ${safetyBackup.filename})`
+  );
+  saveDb(db);
+  res.json({
+    ok: true,
+    restoredFrom: sourceLabel,
+    safetyBackup,
+    backups: listServerBackups(),
+  });
 });
 
 // ---------- Server-Side AI Assistant (Gemini Interactions API) ----------
@@ -2657,7 +5797,24 @@ app.post(
 async function startServer() {
   const isProd = process.env.NODE_ENV === "production";
 
+  const srcImagesRoot = path.resolve(process.cwd(), "src/assets/images");
+
   if (!isProd) {
+    app.use("/src/assets/images", (req: Request, res: Response, next: NextFunction) => {
+      let safeRel = "";
+      try {
+        safeRel = decodeURIComponent(req.path).replace(/^\/+/, "");
+      } catch {
+        res.status(400).json({ error: "Invalid asset path." });
+        return;
+      }
+      const resolved = path.resolve(srcImagesRoot, safeRel);
+      if (!resolved.startsWith(srcImagesRoot + path.sep) || !fs.existsSync(resolved)) {
+        res.status(404).json({ error: "Asset not found." });
+        return;
+      }
+      next();
+    });
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -2665,6 +5822,9 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
+    app.use("/src/assets/images", (_req: Request, res: Response) => {
+      res.status(404).json({ error: "Asset not found." });
+    });
     const distDir = path.resolve(process.cwd(), "dist");
     if (fs.existsSync(distDir)) {
       app.use(express.static(distDir));

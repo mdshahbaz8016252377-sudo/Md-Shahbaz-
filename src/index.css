@@ -56,6 +56,77 @@ h1, h2, h3, h4, .font-display {
   outline-offset: 2px;
 }
 
+@keyframes stlFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes stlZoomIn {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes stlSlideLeft {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.stl-anim-fade-up {
+  animation: stlFadeUp 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.stl-anim-zoom-in {
+  animation: stlZoomIn 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.stl-anim-slide-left {
+  animation: stlSlideLeft 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+:root[data-stl-motion="none"] .stl-anim-fade-up,
+:root[data-stl-motion="none"] .stl-anim-zoom-in,
+:root[data-stl-motion="none"] .stl-anim-slide-left {
+  animation: none !important;
+}
+
+:root[data-stl-motion="snappy"] .stl-anim-fade-up,
+:root[data-stl-motion="snappy"] .stl-anim-zoom-in,
+:root[data-stl-motion="snappy"] .stl-anim-slide-left {
+  animation-duration: 0.25s;
+}
+
+:root[data-stl-border="glow"] section {
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--stl-primary, #00d4ff) 22%, transparent);
+}
+
+:root[data-stl-density="compact"] main > div {
+  padding-top: 2.25rem;
+  padding-bottom: 2.25rem;
+}
+
+:root[data-stl-density="spacious"] main > div {
+  padding-top: 5rem;
+  padding-bottom: 5rem;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;

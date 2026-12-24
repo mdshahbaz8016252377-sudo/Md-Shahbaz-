@@ -85,23 +85,59 @@ export function safeWhatsAppHref(phone: string, message?: string): string | null
   return trimmedMsg ? `${base}?text=${encodeURIComponent(trimmedMsg)}` : base;
 }
 
+export interface UpiDirectLinks {
+  generic: string;
+  phonepe: string;
+  gpay: string;
+  paytm: string;
+  bhim: string;
+}
+
 export function safeUpiHref(
   upiId: string,
   amountInr: number,
   payeeName: string,
-  transactionNote: string
+  transactionNote: string,
+  transactionRef?: string
 ): string | null {
   if (!upiId || isPlaceholderText(upiId)) return null;
-  const cleanId = upiId.trim();
+  const cleanId = upiId.trim().replace(/\s+/g, "");
   if (!cleanId.includes("@")) return null;
-  const params = new URLSearchParams({
-    pa: cleanId,
-    pn: payeeName || "SHAHBAZ TECH LABS",
-    am: Math.max(1, Math.round(amountInr)).toString(),
-    cu: "INR",
-    tn: transactionNote || "Payment to SHAHBAZ TECH LABS",
-  });
-  return `upi://pay?${params.toString()}`;
+
+  const cleanAmount = Math.max(1, Math.round(amountInr)).toString();
+  const cleanPayee = (payeeName || "SHAHBAZ TECH LABS").trim();
+  const cleanNote = (transactionNote || "Payment to SHAHBAZ TECH LABS").trim();
+
+  // Strict RFC 3986 encoding with %20 for spaces, keeping @ raw for UPI parser compatibility
+  const encodeVal = (val: string) =>
+    encodeURIComponent(val).replace(/%20/g, "%20");
+
+  let query = `pa=${cleanId}&pn=${encodeVal(cleanPayee)}&am=${cleanAmount}&cu=INR&tn=${encodeVal(cleanNote)}`;
+  if (transactionRef && transactionRef.trim()) {
+    query += `&tr=${encodeVal(transactionRef.trim())}`;
+  }
+
+  return `upi://pay?${query}`;
+}
+
+export function getUpiDirectLinks(
+  upiId: string,
+  amountInr: number,
+  payeeName: string,
+  transactionNote: string,
+  transactionRef?: string
+): UpiDirectLinks | null {
+  const generic = safeUpiHref(upiId, amountInr, payeeName, transactionNote, transactionRef);
+  if (!generic) return null;
+
+  const queryString = generic.replace(/^upi:\/\/pay\?/, "");
+  return {
+    generic,
+    phonepe: `phonepe://pay?${queryString}`,
+    gpay: `tez://upi/pay?${queryString}`,
+    paytm: `paytmmp://pay?${queryString}`,
+    bhim: `upi://pay?${queryString}`,
+  };
 }
 
 export function isSettingEnabled(

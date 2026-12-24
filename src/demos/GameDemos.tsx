@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Pause, Play, RotateCcw, Trophy } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Pause, Play, RotateCcw, Sparkles, Trophy } from "lucide-react";
+import { DemoCredit } from "./DemoCredit";
 
 interface GameDemoRunnerProps {
   demoKey: string;
@@ -25,7 +26,7 @@ function writeBest(key: string, val: number): void {
 // ── 1. CYBER GRID SNAKE ──────────────────────────────────────────────────────
 function SnakeGame() {
   const GRID = 14;
-  const [snake, setSnake] = useState<[number, number][]>([[7, 7], [6, 7], [5, 7]]);
+  const [snake, setSnake] = useState<[number, number][]>([[7, 7], [6, 7], [5, 7], [4, 7]]);
   const [dir, setDir] = useState<[number, number]>([1, 0]);
   const dirRef = useRef<[number, number]>([1, 0]);
   const [food, setFood] = useState<[number, number]>([10, 5]);
@@ -35,7 +36,7 @@ function SnakeGame() {
   const [score, setScore] = useState(0);
   const [best, setBest] = useState(() => readBest("snake"));
 
-  const snakeRef = useRef<[number, number][]>([[7, 7], [6, 7], [5, 7]]);
+  const snakeRef = useRef<[number, number][]>([[7, 7], [6, 7], [5, 7], [4, 7]]);
   const foodRef = useRef<[number, number]>([10, 5]);
   const scoreRef = useRef(0);
   const bestRef = useRef(best);
@@ -52,7 +53,7 @@ function SnakeGame() {
   }, []);
 
   const reset = () => {
-    const init: [number, number][] = [[7, 7], [6, 7], [5, 7]];
+    const init: [number, number][] = [[7, 7], [6, 7], [5, 7], [4, 7]];
     const nextFood = spawnFood(init);
     snakeRef.current = init;
     foodRef.current = nextFood;
@@ -128,49 +129,74 @@ function SnakeGame() {
 
   return (
     <div className="mx-auto max-w-md space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#0C0E18] px-4 py-3 text-xs">
-        <span>Score: <strong className="font-mono text-[#00D4FF]">{score}</strong></span>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-300/30 bg-slate-900/75 px-4 py-3 text-xs text-white shadow-lg backdrop-blur">
+        <span>Score: <strong className="font-mono text-cyan-300 text-sm">{score}</strong></span>
         <span className="inline-flex items-center gap-1 text-amber-300"><Trophy className="h-3.5 w-3.5" /> Best: <strong className="font-mono">{best}</strong></span>
-        <select value={speedMs} onChange={(e) => setSpeedMs(Number(e.target.value))} className="rounded border border-white/15 bg-[#05050A] px-2 py-1 text-[11px]">
+        <select value={speedMs} onChange={(e) => setSpeedMs(Number(e.target.value))} className="rounded-lg border border-white/25 bg-slate-800 px-2 py-1 text-[11px] text-white">
           <option value={190}>Chill</option>
           <option value={145}>Normal</option>
           <option value={95}>Fast</option>
         </select>
       </div>
 
-      <div className="relative mx-auto aspect-square w-full max-w-[336px] rounded-xl border border-[#00D4FF]/30 bg-[#060812] p-1">
+      {/* Bright arcade checkerboard board — 100% visible on load */}
+      <div
+        className="relative mx-auto aspect-square w-full max-w-[348px] overflow-hidden rounded-2xl border-2 border-cyan-400/50 p-2 shadow-2xl"
+        style={{ background: "linear-gradient(135deg, #0B2545 0%, #134074 55%, #0F3460 100%)" }}
+      >
         <div className="grid h-full w-full" style={{ gridTemplateColumns: `repeat(${GRID}, 1fr)`, gridTemplateRows: `repeat(${GRID}, 1fr)` }}>
           {Array.from({ length: GRID * GRID }).map((_, idx) => {
             const x = idx % GRID;
             const y = Math.floor(idx / GRID);
             const isHead = snake[0][0] === x && snake[0][1] === y;
-            const isBody = snake.slice(1).some(([bx, by]) => bx === x && by === y);
+            const bodyIdx = snake.slice(1).findIndex(([bx, by]) => bx === x && by === y);
+            const isBody = bodyIdx !== -1;
             const isFood = food[0] === x && food[1] === y;
+            const isEven = (x + y) % 2 === 0;
             return (
               <div key={idx} className="p-[1px]">
                 <div
-                  className={`h-full w-full rounded-[3px] ${
+                  className={`relative flex h-full w-full items-center justify-center transition-all duration-75 ${
                     isHead
-                      ? "bg-[#00D4FF]"
+                      ? "rounded-[6px] bg-gradient-to-br from-cyan-300 to-emerald-400 shadow-[0_0_10px_rgba(34,211,238,0.85)]"
                       : isBody
-                        ? "bg-[#00D4FF]/55"
+                        ? "rounded-[5px] bg-gradient-to-br from-cyan-400 to-emerald-500/90"
                         : isFood
-                          ? "rounded-full bg-[#F59E0B]"
-                          : "bg-white/[0.03]"
+                          ? "rounded-full bg-gradient-to-br from-amber-300 to-orange-500 shadow-[0_0_12px_rgba(251,191,36,0.9)]"
+                          : isEven
+                            ? "rounded-[3px] bg-sky-400/20"
+                            : "rounded-[3px] bg-emerald-400/15"
                   }`}
-                />
+                >
+                  {isHead && (
+                    <div className="flex gap-[2px]">
+                      <span className="h-[3px] w-[3px] rounded-full bg-slate-950" />
+                      <span className="h-[3px] w-[3px] rounded-full bg-slate-950" />
+                    </div>
+                  )}
+                  {isFood && <span className="h-1.5 w-1.5 rounded-full bg-yellow-100/90" />}
+                </div>
               </div>
             );
           })}
         </div>
+
+        {/* Compact floating bottom Start / Play Again bar — NEVER blocks the game board */}
         {(!running || gameOver) && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center rounded-xl bg-black/70 text-center p-4">
-            <p className="font-display text-lg font-bold text-[#F4F6FB]">
-              {gameOver ? `Game Over · ${score}` : "Cyber Grid Snake"}
-            </p>
-            <p className="mt-1 text-xs text-[#98A0B8]">Arrow keys / WASD or buttons below</p>
-            <button type="button" onClick={reset} className="mt-4 inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#00D4FF] px-4 py-2 text-xs font-semibold text-[#05050A]">
-              <Play className="h-3.5 w-3.5" /> {gameOver ? "Play Again" : "Start Game"}
+          <div className="absolute inset-x-3 bottom-3 flex items-center justify-between gap-2 rounded-xl border border-white/25 bg-slate-950/85 px-3.5 py-2.5 shadow-xl backdrop-blur">
+            <div className="min-w-0">
+              <p className="font-display text-xs font-bold text-white truncate">
+                {gameOver ? `Game Over · Score ${score}` : "Cyber Grid Snake"}
+              </p>
+              <p className="text-[10px] text-sky-200 truncate">Arrow keys / WASD or D-Pad</p>
+            </div>
+            <button
+              type="button"
+              onClick={reset}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-gradient-to-r from-cyan-400 to-emerald-400 px-3.5 py-2 text-xs font-extrabold text-slate-950 shadow"
+            >
+              <Play className="h-3.5 w-3.5" />
+              {gameOver ? "Play Again" : "Start"}
             </button>
           </div>
         )}
@@ -178,21 +204,21 @@ function SnakeGame() {
 
       <div className="flex items-center justify-between gap-4">
         <div className="flex gap-2">
-          <button type="button" onClick={() => setRunning((r) => !r)} disabled={gameOver} className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/15 px-3 py-2 text-xs disabled:opacity-40">
+          <button type="button" onClick={() => setRunning((r) => !r)} disabled={gameOver} className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/25 bg-slate-900/70 px-3 py-2 text-xs font-semibold text-white disabled:opacity-40">
             {running ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
             {running ? "Pause" : "Resume"}
           </button>
-          <button type="button" onClick={reset} className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/15 px-3 py-2 text-xs">
+          <button type="button" onClick={reset} className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/25 bg-slate-900/70 px-3 py-2 text-xs font-semibold text-white">
             <RotateCcw className="h-3.5 w-3.5" /> Reset
           </button>
         </div>
         <div className="grid grid-cols-3 gap-1">
           <span />
-          <button type="button" onClick={() => changeDir([0, -1])} className="cursor-pointer rounded-lg border border-white/15 bg-[#0C0E18] p-2" aria-label="Up"><ArrowUp className="h-4 w-4" /></button>
+          <button type="button" onClick={() => changeDir([0, -1])} className="cursor-pointer rounded-lg border border-cyan-300/30 bg-slate-900/80 p-2 text-cyan-200 hover:bg-slate-800" aria-label="Up"><ArrowUp className="h-4 w-4" /></button>
           <span />
-          <button type="button" onClick={() => changeDir([-1, 0])} className="cursor-pointer rounded-lg border border-white/15 bg-[#0C0E18] p-2" aria-label="Left"><ArrowLeft className="h-4 w-4" /></button>
-          <button type="button" onClick={() => changeDir([0, 1])} className="cursor-pointer rounded-lg border border-white/15 bg-[#0C0E18] p-2" aria-label="Down"><ArrowDown className="h-4 w-4" /></button>
-          <button type="button" onClick={() => changeDir([1, 0])} className="cursor-pointer rounded-lg border border-white/15 bg-[#0C0E18] p-2" aria-label="Right"><ArrowRight className="h-4 w-4" /></button>
+          <button type="button" onClick={() => changeDir([-1, 0])} className="cursor-pointer rounded-lg border border-cyan-300/30 bg-slate-900/80 p-2 text-cyan-200 hover:bg-slate-800" aria-label="Left"><ArrowLeft className="h-4 w-4" /></button>
+          <button type="button" onClick={() => changeDir([0, 1])} className="cursor-pointer rounded-lg border border-cyan-300/30 bg-slate-900/80 p-2 text-cyan-200 hover:bg-slate-800" aria-label="Down"><ArrowDown className="h-4 w-4" /></button>
+          <button type="button" onClick={() => changeDir([1, 0])} className="cursor-pointer rounded-lg border border-cyan-300/30 bg-slate-900/80 p-2 text-cyan-200 hover:bg-slate-800" aria-label="Right"><ArrowRight className="h-4 w-4" /></button>
         </div>
       </div>
     </div>
@@ -258,45 +284,49 @@ function MemoryGame() {
 
   return (
     <div className="mx-auto max-w-md space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0C0E18] px-4 py-3 text-xs">
-        <span>Moves: <strong className="font-mono text-[#00D4FF]">{moves}</strong></span>
-        <span>Pairs: <strong className="font-mono">{matched.length / 2}/{pairs}</strong></span>
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-violet-300/30 bg-slate-900/75 px-4 py-3 text-xs text-white shadow-lg">
+        <span>Moves: <strong className="font-mono text-violet-300 text-sm">{moves}</strong></span>
+        <span>Pairs: <strong className="font-mono text-pink-300">{matched.length / 2}/{pairs}</strong></span>
         <span className="text-amber-300">Best: <strong className="font-mono">{bestMoves || "—"}</strong></span>
       </div>
       <div className="flex items-center justify-between gap-2">
         <div className="flex gap-2">
-          <button type="button" onClick={() => restart(6)} className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs ${pairs === 6 ? "bg-[#8B5CF6] text-white" : "border border-white/15 text-[#98A0B8]"}`}>4×3 Easy</button>
-          <button type="button" onClick={() => restart(8)} className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs ${pairs === 8 ? "bg-[#8B5CF6] text-white" : "border border-white/15 text-[#98A0B8]"}`}>4×4 Hard</button>
+          <button type="button" onClick={() => restart(6)} className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-bold ${pairs === 6 ? "bg-violet-500 text-white shadow" : "border border-white/25 bg-slate-900/60 text-slate-200"}`}>4×3 Easy</button>
+          <button type="button" onClick={() => restart(8)} className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-bold ${pairs === 8 ? "bg-violet-500 text-white shadow" : "border border-white/25 bg-slate-900/60 text-slate-200"}`}>4×4 Hard</button>
         </div>
-        <button type="button" onClick={() => restart()} className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/15 px-3 py-1.5 text-xs">
+        <button type="button" onClick={() => restart()} className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/25 bg-slate-900/60 px-3 py-1.5 text-xs font-semibold text-white">
           <RotateCcw className="h-3.5 w-3.5" /> Reset
         </button>
       </div>
-      <div className="grid grid-cols-4 gap-2.5">
+      <div
+        className="grid grid-cols-4 gap-3 rounded-2xl border border-violet-300/30 p-3.5 shadow-2xl"
+        style={{ background: "linear-gradient(135deg, #2E1065 0%, #4C1D95 55%, #312E81 100%)" }}
+      >
         {deck.map((card, idx) => {
-          const isUp = flipped.includes(idx) || matched.includes(idx);
+          const isMatched = matched.includes(idx);
+          const isUp = flipped.includes(idx) || isMatched;
           return (
             <button
               key={card.id}
               type="button"
               onClick={() => flipCard(idx)}
-              className={`aspect-square cursor-pointer rounded-xl border text-2xl transition-all ${
-                matched.includes(idx)
-                  ? "border-emerald-400/50 bg-emerald-500/15"
+              className={`aspect-square cursor-pointer rounded-xl border-2 text-2xl font-bold shadow-md transition-all ${
+                isMatched
+                  ? "border-emerald-300 bg-gradient-to-br from-emerald-400 to-teal-500 text-white shadow-[0_0_16px_rgba(52,211,153,0.65)]"
                   : isUp
-                    ? "border-[#8B5CF6] bg-[#1D1633]"
-                    : "border-white/15 bg-[#0C0E18] hover:border-[#8B5CF6]/60"
+                    ? "border-white bg-gradient-to-br from-white to-violet-50 text-slate-900"
+                    : "border-white/30 bg-gradient-to-br from-violet-500 to-fuchsia-600 text-white/90 hover:scale-[1.04]"
               }`}
             >
-              {isUp ? card.symbol : "?"}
+              {isUp ? card.symbol : "◆"}
             </button>
           );
         })}
       </div>
       {won && (
-        <div className="rounded-xl border border-emerald-400/40 bg-emerald-500/10 p-4 text-center text-xs text-emerald-300">
+        <div className="rounded-xl border border-emerald-300/60 bg-emerald-500/25 p-4 text-center text-xs font-bold text-white">
           Solved in {moves} moves!{" "}
-          <button type="button" onClick={() => restart()} className="ml-2 cursor-pointer underline font-semibold">Play again</button>
+          <button type="button" onClick={() => restart()} className="ml-2 cursor-pointer underline text-amber-200">Play again</button>
         </div>
       )}
     </div>
@@ -404,37 +434,42 @@ function TicTacToeGame() {
   return (
     <div className="mx-auto max-w-sm space-y-4">
       <div className="flex items-center justify-between gap-2">
-        <div className="inline-flex rounded-lg border border-white/15 bg-[#0C0E18] p-1 text-xs">
-          <button type="button" onClick={() => { setVsAi(true); resetBoard(); }} className={`cursor-pointer rounded px-3 py-1 ${vsAi ? "bg-[#10B981] text-[#05050A] font-semibold" : "text-[#98A0B8]"}`}>vs Smart AI</button>
-          <button type="button" onClick={() => { setVsAi(false); resetBoard(); }} className={`cursor-pointer rounded px-3 py-1 ${!vsAi ? "bg-[#10B981] text-[#05050A] font-semibold" : "text-[#98A0B8]"}`}>2 Players</button>
+        <div className="inline-flex rounded-lg border border-white/20 bg-slate-900/70 p-1 text-xs">
+          <button type="button" onClick={() => { setVsAi(true); resetBoard(); }} className={`cursor-pointer rounded px-3 py-1 font-bold ${vsAi ? "bg-emerald-400 text-slate-950" : "text-slate-200"}`}>vs Smart AI</button>
+          <button type="button" onClick={() => { setVsAi(false); resetBoard(); }} className={`cursor-pointer rounded px-3 py-1 font-bold ${!vsAi ? "bg-emerald-400 text-slate-950" : "text-slate-200"}`}>2 Players</button>
         </div>
-        <button type="button" onClick={resetBoard} className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/15 px-3 py-1.5 text-xs">
+        <button type="button" onClick={resetBoard} className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/20 bg-slate-900/70 px-3 py-1.5 text-xs font-semibold text-white">
           <RotateCcw className="h-3.5 w-3.5" /> Reset
         </button>
       </div>
-      <div className="grid grid-cols-3 gap-2 rounded-xl border border-white/10 bg-[#0C0E18] p-3 text-center text-xs">
-        <div>X Wins: <strong className="font-mono text-[#00D4FF]">{scores.X}</strong></div>
-        <div>Draws: <strong className="font-mono">{scores.D}</strong></div>
-        <div>O Wins: <strong className="font-mono text-[#F59E0B]">{scores.O}</strong></div>
+      <div className="grid grid-cols-3 gap-2 rounded-xl border border-teal-300/30 bg-slate-900/75 p-3 text-center text-xs text-white">
+        <div>X Wins: <strong className="font-mono text-sky-300">{scores.X}</strong></div>
+        <div>Draws: <strong className="font-mono text-slate-200">{scores.D}</strong></div>
+        <div>O Wins: <strong className="font-mono text-amber-300">{scores.O}</strong></div>
       </div>
-      <div className="grid grid-cols-3 gap-2.5">
+      <div
+        className="grid grid-cols-3 gap-3 rounded-2xl border-2 border-teal-300/40 p-3.5 shadow-2xl"
+        style={{ background: "linear-gradient(135deg, #064E3B 0%, #0F766E 55%, #1E293B 100%)" }}
+      >
         {board.map((val, idx) => (
           <button
             key={idx}
             type="button"
             onClick={() => playCell(idx)}
-            className={`aspect-square cursor-pointer rounded-xl border font-display text-3xl font-bold transition-colors ${
+            className={`aspect-square cursor-pointer rounded-xl border-2 font-display text-4xl font-extrabold shadow-inner transition-all ${
               line.includes(idx)
-                ? "border-emerald-400 bg-emerald-500/20 text-emerald-300"
-                : "border-white/15 bg-[#0C0E18] hover:border-[#00D4FF]/60"
-            } ${val === "X" ? "text-[#00D4FF]" : "text-[#F59E0B]"}`}
+                ? "border-emerald-300 bg-emerald-400/35 text-white shadow-[0_0_18px_rgba(52,211,153,0.75)]"
+                : val
+                  ? "border-white/30 bg-slate-900/70"
+                  : "border-white/25 bg-white/15 hover:bg-white/25"
+            } ${val === "X" ? "text-sky-300" : "text-amber-300"}`}
           >
             {val}
           </button>
         ))}
       </div>
-      <p className="text-center text-xs text-[#98A0B8]">
-        {winner ? `${winner} wins this round!` : isDraw ? "Draw game." : `Turn: ${turn}`}
+      <p className="text-center text-xs font-bold text-emerald-200">
+        {winner ? `${winner} wins this round!` : isDraw ? "Draw game." : `Current Turn: ${turn}`}
       </p>
     </div>
   );
@@ -550,40 +585,66 @@ function Game2048() {
     return () => window.removeEventListener("keydown", onKey);
   }, [move]);
 
-  const tileStyle = (v: number) => {
-    if (!v) return "bg-white/5 text-transparent";
-    if (v <= 4) return "bg-white/15 text-[#F4F6FB]";
-    if (v <= 16) return "bg-[#38BDF8]/30 text-[#F4F6FB]";
-    if (v <= 64) return "bg-[#8B5CF6]/40 text-white";
-    if (v <= 256) return "bg-[#F59E0B]/45 text-white";
-    return "bg-[#00D4FF] text-[#05050A]";
+  // Classic warm, high-contrast 2048 tile palette
+  const tileStyle = (v: number): { bg: string; color: string } => {
+    const map: Record<number, { bg: string; color: string }> = {
+      0: { bg: "#CDC1B4", color: "transparent" },
+      2: { bg: "#EEE4DA", color: "#776E65" },
+      4: { bg: "#EDE0C8", color: "#776E65" },
+      8: { bg: "#F2B179", color: "#FFFFFF" },
+      16: { bg: "#F59563", color: "#FFFFFF" },
+      32: { bg: "#F67C5F", color: "#FFFFFF" },
+      64: { bg: "#F65E3B", color: "#FFFFFF" },
+      128: { bg: "#EDCF72", color: "#FFFFFF" },
+      256: { bg: "#EDCC61", color: "#FFFFFF" },
+      512: { bg: "#EDC850", color: "#FFFFFF" },
+      1024: { bg: "#0EA5E9", color: "#FFFFFF" },
+      2048: { bg: "#8B5CF6", color: "#FFFFFF" },
+    };
+    return map[v] || { bg: "#1E293B", color: "#FFFFFF" };
+  };
+
+  const resetGame = () => {
+    const g = addRandom(addRandom(empty()));
+    gridRef.current = g;
+    scoreRef.current = 0;
+    setGrid(g);
+    setScore(0);
+    setNoMoves(false);
   };
 
   return (
     <div className="mx-auto max-w-sm space-y-4">
-      <div className="flex items-center justify-between rounded-xl border border-white/10 bg-[#0C0E18] px-4 py-3 text-xs">
-        <span>Score: <strong className="font-mono text-[#F59E0B]">{score}</strong></span>
-        <span>Best: <strong className="font-mono text-emerald-400">{best}</strong></span>
-        <button type="button" onClick={() => { const g = addRandom(addRandom(empty())); gridRef.current = g; scoreRef.current = 0; setGrid(g); setScore(0); setNoMoves(false); }} className="cursor-pointer rounded border border-white/15 px-2.5 py-1">Reset</button>
+      <div className="flex items-center justify-between rounded-xl border border-amber-300/40 bg-slate-900/75 px-4 py-3 text-xs text-white">
+        <span>Score: <strong className="font-mono text-amber-300 text-sm">{score}</strong></span>
+        <span>Best: <strong className="font-mono text-emerald-300">{best}</strong></span>
+        <button type="button" onClick={resetGame} className="cursor-pointer rounded-lg bg-amber-400 px-3 py-1 font-bold text-slate-950">Reset</button>
       </div>
-      <div className="relative grid grid-cols-4 gap-2 rounded-2xl border border-white/10 bg-[#0C0E18] p-3">
-        {grid.flat().map((v, i) => (
-          <div key={i} className={`flex aspect-square items-center justify-center rounded-xl font-mono text-lg font-bold transition-all ${tileStyle(v)}`}>
-            {v || "."}
-          </div>
-        ))}
+      <div className="relative grid grid-cols-4 gap-2.5 rounded-2xl p-3.5 shadow-2xl" style={{ backgroundColor: "#BBADA0" }}>
+        {grid.flat().map((v, i) => {
+          const st = tileStyle(v);
+          return (
+            <div
+              key={i}
+              className="flex aspect-square items-center justify-center rounded-xl font-mono text-xl font-extrabold shadow-sm transition-all"
+              style={{ backgroundColor: st.bg, color: st.color }}
+            >
+              {v || ""}
+            </div>
+          );
+        })}
         {noMoves && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center rounded-2xl bg-black/75 p-4 text-center">
-            <p className="font-display text-lg font-bold text-[#F4F6FB]">No Moves Left · {score}</p>
-            <button type="button" onClick={() => { const g = addRandom(addRandom(empty())); gridRef.current = g; scoreRef.current = 0; setGrid(g); setScore(0); setNoMoves(false); }} className="mt-3 cursor-pointer rounded-lg bg-[#F59E0B] px-4 py-2 text-xs font-semibold text-[#05050A]">Play Again</button>
+          <div className="absolute inset-x-3 bottom-3 flex items-center justify-between rounded-xl bg-slate-950/90 px-4 py-3 text-white shadow-xl">
+            <p className="font-display text-xs font-bold">No Moves Left · {score}</p>
+            <button type="button" onClick={resetGame} className="cursor-pointer rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-extrabold text-slate-950">Play Again</button>
           </div>
         )}
       </div>
       <div className="flex justify-center gap-2">
-        <button type="button" onClick={() => move("L")} className="cursor-pointer rounded-lg border border-white/15 bg-[#0C0E18] p-2.5" aria-label="Left"><ArrowLeft className="h-4 w-4" /></button>
-        <button type="button" onClick={() => move("U")} className="cursor-pointer rounded-lg border border-white/15 bg-[#0C0E18] p-2.5" aria-label="Up"><ArrowUp className="h-4 w-4" /></button>
-        <button type="button" onClick={() => move("D")} className="cursor-pointer rounded-lg border border-white/15 bg-[#0C0E18] p-2.5" aria-label="Down"><ArrowDown className="h-4 w-4" /></button>
-        <button type="button" onClick={() => move("R")} className="cursor-pointer rounded-lg border border-white/15 bg-[#0C0E18] p-2.5" aria-label="Right"><ArrowRight className="h-4 w-4" /></button>
+        <button type="button" onClick={() => move("L")} className="cursor-pointer rounded-lg border border-amber-200/30 bg-slate-900/80 p-2.5 text-amber-200 hover:bg-slate-800" aria-label="Left"><ArrowLeft className="h-4 w-4" /></button>
+        <button type="button" onClick={() => move("U")} className="cursor-pointer rounded-lg border border-amber-200/30 bg-slate-900/80 p-2.5 text-amber-200 hover:bg-slate-800" aria-label="Up"><ArrowUp className="h-4 w-4" /></button>
+        <button type="button" onClick={() => move("D")} className="cursor-pointer rounded-lg border border-amber-200/30 bg-slate-900/80 p-2.5 text-amber-200 hover:bg-slate-800" aria-label="Down"><ArrowDown className="h-4 w-4" /></button>
+        <button type="button" onClick={() => move("R")} className="cursor-pointer rounded-lg border border-amber-200/30 bg-slate-900/80 p-2.5 text-amber-200 hover:bg-slate-800" aria-label="Right"><ArrowRight className="h-4 w-4" /></button>
       </div>
     </div>
   );
@@ -638,49 +699,151 @@ function ReactionGame() {
 
   const avg = times.length ? Math.round(times.reduce((a, b) => a + b, 0) / times.length) : null;
 
+  const padGradient =
+    phase === "go"
+      ? "linear-gradient(135deg, #059669 0%, #10B981 55%, #0D9488 100%)"
+      : phase === "wait"
+        ? "linear-gradient(135deg, #B45309 0%, #F59E0B 100%)"
+        : phase === "early"
+          ? "linear-gradient(135deg, #9F1239 0%, #F43F5E 100%)"
+          : phase === "result"
+            ? "linear-gradient(135deg, #0369A1 0%, #0EA5E9 100%)"
+            : "linear-gradient(135deg, #1D4ED8 0%, #4F46E5 100%)";
+
   return (
     <div className="mx-auto max-w-md space-y-4">
-      <div className="flex justify-between rounded-xl border border-white/10 bg-[#0C0E18] px-4 py-3 text-xs">
+      <div className="flex justify-between rounded-xl border border-emerald-300/30 bg-slate-900/75 px-4 py-3 text-xs text-white">
         <span>Rounds: <strong className="font-mono">{times.length}/5</strong></span>
-        <span>Avg: <strong className="font-mono text-[#00D4FF]">{avg ? `${avg} ms` : "—"}</strong></span>
+        <span>Avg: <strong className="font-mono text-cyan-300">{avg ? `${avg} ms` : "—"}</strong></span>
         <span className="text-amber-300">Best: <strong className="font-mono">{bestMs ? `${bestMs} ms` : "—"}</strong></span>
       </div>
       <button
         type="button"
         onClick={handleTap}
-        className={`flex h-56 w-full cursor-pointer flex-col items-center justify-center rounded-2xl border p-6 text-center transition-colors ${
-          phase === "go"
-            ? "border-emerald-400 bg-emerald-500/25 text-emerald-200"
-            : phase === "wait"
-              ? "border-amber-400/50 bg-amber-500/15 text-amber-200"
-              : phase === "early"
-                ? "border-rose-400/60 bg-rose-500/15 text-rose-200"
-                : "border-white/15 bg-[#0C0E18] text-[#F4F6FB]"
-        }`}
+        className="relative flex h-60 w-full cursor-pointer flex-col items-center justify-center overflow-hidden rounded-2xl border-2 border-white/30 p-6 text-center text-white shadow-2xl transition-transform active:scale-[0.98]"
+        style={{ background: padGradient }}
       >
-        <p className="font-display text-2xl font-bold">
-          {phase === "idle" && "Click to Start"}
+        <div className="pointer-events-none absolute h-44 w-44 rounded-full border-2 border-white/25" />
+        <div className="pointer-events-none absolute h-28 w-28 rounded-full border-2 border-white/35 bg-white/10" />
+        <p className="relative z-10 font-display text-3xl font-extrabold drop-shadow">
+          {phase === "idle" && "TAP TO START"}
           {phase === "wait" && "Wait for Green..."}
           {phase === "go" && "TAP NOW!"}
-          {phase === "early" && "Too Early! Click to retry"}
+          {phase === "early" && "Too Early!"}
           {phase === "result" && `${lastMs} ms`}
         </p>
-        <p className="mt-2 text-xs opacity-80">
-          {phase === "result" ? "Click again for next round" : "Test your visual reflex speed"}
+        <p className="relative z-10 mt-2 text-xs font-semibold text-white/90">
+          {phase === "result" ? "Tap again for the next round" : phase === "early" ? "Tap to retry this round" : "Test your visual reflex speed"}
         </p>
       </button>
+
+      {/* Mini visual bar chart of recent reaction times */}
+      {times.length > 0 && (
+        <div className="rounded-xl border border-white/15 bg-slate-900/70 p-4 space-y-2">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-300">Recent Reflex Times</p>
+          <div className="flex items-end gap-2 h-16">
+            {times.map((ms, i) => (
+              <div key={i} className="flex flex-1 flex-col items-center gap-1">
+                <div
+                  className="w-full rounded-t-md bg-gradient-to-t from-cyan-500 to-emerald-400"
+                  style={{ height: `${Math.max(18, Math.min(100, Math.round((ms / 600) * 100)))}%` }}
+                />
+                <span className="font-mono text-[10px] text-white">{ms}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
 // ── 6. ORBITAL METEOR DODGE (CANVAS) ─────────────────────────────────────────
+function drawSpaceScene(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  frame: number,
+  px: number,
+  meteors: { x: number; y: number; r: number }[]
+) {
+  // Deep indigo/purple/cyan nebula backdrop
+  const bg = ctx.createLinearGradient(0, 0, 0, h);
+  bg.addColorStop(0, "#1E1B4B");
+  bg.addColorStop(0.55, "#312E81");
+  bg.addColorStop(1, "#0C4A6E");
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Planet horizon arc
+  ctx.fillStyle = "rgba(14, 165, 233, 0.35)";
+  ctx.beginPath();
+  ctx.arc(w * 0.85, h + 28, 108, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Bright starfield
+  for (let s = 0; s < 26; s++) {
+    const sx = (s * 53 + frame * 0.18) % w;
+    const sy = (s * 41 + frame * 1.1) % h;
+    ctx.fillStyle = s % 3 === 0 ? "rgba(255,255,255,0.92)" : "rgba(186,230,253,0.7)";
+    ctx.fillRect(sx, sy, s % 4 === 0 ? 2.5 : 1.7, s % 4 === 0 ? 2.5 : 1.7);
+  }
+
+  // Fiery meteors with trails
+  for (const m of meteors) {
+    ctx.strokeStyle = "rgba(251, 146, 60, 0.65)";
+    ctx.lineWidth = m.r * 0.85;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(m.x, m.y - m.r * 1.8);
+    ctx.lineTo(m.x, m.y);
+    ctx.stroke();
+
+    ctx.fillStyle = "#F97316";
+    ctx.beginPath();
+    ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#FDE047";
+    ctx.beginPath();
+    ctx.arc(m.x - m.r * 0.25, m.y - m.r * 0.25, m.r * 0.35, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Player shuttle with glowing thruster flame
+  const py = h - 38;
+  ctx.fillStyle = "#F59E0B";
+  ctx.beginPath();
+  ctx.moveTo(px - 6, py + 10);
+  ctx.lineTo(px + 6, py + 10);
+  ctx.lineTo(px, py + 24 + (frame % 6));
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = "#38BDF8";
+  ctx.beginPath();
+  ctx.moveTo(px, py - 16);
+  ctx.lineTo(px - 15, py + 12);
+  ctx.lineTo(px + 15, py + 12);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = "#E0F2FE";
+  ctx.beginPath();
+  ctx.moveTo(px, py - 10);
+  ctx.lineTo(px - 5, py + 6);
+  ctx.lineTo(px + 5, py + 6);
+  ctx.closePath();
+  ctx.fill();
+}
+
 function MeteorDodgeGame() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [running, setRunning] = useState(false);
   const [score, setScore] = useState(0);
   const [best, setBest] = useState(() => readBest("meteordodge"));
   const [crashed, setCrashed] = useState(false);
-  const playerXRef = useRef(150);
+  const playerXRef = useRef(160);
   const keysRef = useRef({ left: false, right: false });
 
   useEffect(() => {
@@ -700,6 +863,19 @@ function MeteorDodgeGame() {
     };
   }, []);
 
+  // Draw vivid preview scene immediately on mount
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || running) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    drawSpaceScene(ctx, canvas.width, canvas.height, 12, canvas.width / 2, [
+      { x: 88, y: 86, r: 14 },
+      { x: 232, y: 128, r: 18 },
+      { x: 162, y: 58, r: 10 },
+    ]);
+  }, [running]);
+
   useEffect(() => {
     if (!running) return;
     const canvas = canvasRef.current;
@@ -717,48 +893,26 @@ function MeteorDodgeGame() {
       frame++;
       if (keysRef.current.left) playerXRef.current -= 4.8;
       if (keysRef.current.right) playerXRef.current += 4.8;
-      playerXRef.current = Math.max(16, Math.min(canvas.width - 16, playerXRef.current));
+      playerXRef.current = Math.max(18, Math.min(canvas.width - 18, playerXRef.current));
 
       if (frame % Math.max(18, 34 - Math.floor(pts / 20)) === 0) {
         meteors.push({
-          x: 16 + Math.random() * (canvas.width - 32),
-          y: -16,
-          r: 8 + Math.random() * 10,
+          x: 18 + Math.random() * (canvas.width - 36),
+          y: -18,
+          r: 9 + Math.random() * 11,
           v: 2.3 + Math.min(4.2, pts / 45) + Math.random() * 1.4,
         });
       }
 
-      ctx.fillStyle = "#060812";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      drawSpaceScene(ctx, canvas.width, canvas.height, frame, playerXRef.current, meteors);
 
-      // Subtle starfield
-      ctx.fillStyle = "rgba(255,255,255,0.25)";
-      for (let s = 0; s < 14; s++) {
-        ctx.fillRect((s * 53 + frame * 0.2) % canvas.width, (s * 41 + frame) % canvas.height, 1.5, 1.5);
-      }
-
-      // Shuttle
       const px = playerXRef.current;
-      const py = canvas.height - 28;
-      ctx.fillStyle = "#00D4FF";
-      ctx.beginPath();
-      ctx.moveTo(px, py - 14);
-      ctx.lineTo(px - 12, py + 10);
-      ctx.lineTo(px + 12, py + 10);
-      ctx.closePath();
-      ctx.fill();
-
-      // Meteors
+      const py = canvas.height - 38;
       for (let i = meteors.length - 1; i >= 0; i--) {
         const m = meteors[i];
         m.y += m.v;
-        ctx.fillStyle = "#F59E0B";
-        ctx.beginPath();
-        ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
-        ctx.fill();
-
         const dist = Math.hypot(m.x - px, m.y - py);
-        if (dist < m.r + 10) {
+        if (dist < m.r + 11) {
           setRunning(false);
           setCrashed(true);
           if (pts > best) {
@@ -767,7 +921,7 @@ function MeteorDodgeGame() {
           }
           return;
         }
-        if (m.y > canvas.height + 20) {
+        if (m.y > canvas.height + 24) {
           meteors.splice(i, 1);
           pts += 1;
           setScore(pts);
@@ -789,19 +943,26 @@ function MeteorDodgeGame() {
 
   return (
     <div className="mx-auto max-w-sm space-y-4">
-      <div className="flex items-center justify-between rounded-xl border border-white/10 bg-[#0C0E18] px-4 py-3 text-xs">
-        <span>Dodged: <strong className="font-mono text-[#38BDF8]">{score}</strong></span>
+      <div className="flex items-center justify-between rounded-xl border border-sky-300/30 bg-slate-900/75 px-4 py-3 text-xs text-white">
+        <span>Dodged: <strong className="font-mono text-sky-300 text-sm">{score}</strong></span>
         <span className="text-amber-300">Best: <strong className="font-mono">{best}</strong></span>
       </div>
-      <div className="relative overflow-hidden rounded-2xl border border-[#38BDF8]/30 bg-[#060812]">
+      <div className="relative overflow-hidden rounded-2xl border-2 border-sky-400/50 shadow-2xl">
         <canvas ref={canvasRef} width={320} height={320} className="block w-full h-auto" />
+        {/* Compact floating bottom launch bar — keeps full space scene visible */}
         {!running && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 p-4 text-center">
-            <p className="font-display text-lg font-bold text-[#F4F6FB]">
-              {crashed ? `Hit! Score: ${score}` : "Orbital Meteor Dodge"}
-            </p>
-            <p className="mt-1 text-xs text-[#98A0B8]">Use Left/Right arrows or touch buttons</p>
-            <button type="button" onClick={start} className="mt-4 inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#38BDF8] px-4 py-2 text-xs font-semibold text-[#05050A]">
+          <div className="absolute inset-x-3 bottom-3 flex items-center justify-between gap-2 rounded-xl border border-white/25 bg-slate-950/85 px-3.5 py-2.5 shadow-xl backdrop-blur">
+            <div className="min-w-0">
+              <p className="font-display text-xs font-bold text-white truncate">
+                {crashed ? `Hit! Score ${score}` : "Orbital Meteor Dodge"}
+              </p>
+              <p className="text-[10px] text-sky-200 truncate">Arrows / A-D or buttons below</p>
+            </div>
+            <button
+              type="button"
+              onClick={start}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-gradient-to-r from-sky-400 to-cyan-300 px-3.5 py-2 text-xs font-extrabold text-slate-950 shadow"
+            >
               <Play className="h-3.5 w-3.5" /> {crashed ? "Fly Again" : "Launch"}
             </button>
           </div>
@@ -813,7 +974,7 @@ function MeteorDodgeGame() {
           onPointerDown={() => { keysRef.current.left = true; }}
           onPointerUp={() => { keysRef.current.left = false; }}
           onPointerLeave={() => { keysRef.current.left = false; }}
-          className="cursor-pointer rounded-xl border border-white/15 bg-[#0C0E18] py-3 text-xs font-semibold"
+          className="cursor-pointer rounded-xl border border-sky-300/35 bg-slate-900/80 py-3 text-xs font-bold text-sky-200 hover:bg-slate-800"
         >
           ← Left
         </button>
@@ -822,7 +983,7 @@ function MeteorDodgeGame() {
           onPointerDown={() => { keysRef.current.right = true; }}
           onPointerUp={() => { keysRef.current.right = false; }}
           onPointerLeave={() => { keysRef.current.right = false; }}
-          className="cursor-pointer rounded-xl border border-white/15 bg-[#0C0E18] py-3 text-xs font-semibold"
+          className="cursor-pointer rounded-xl border border-sky-300/35 bg-slate-900/80 py-3 text-xs font-bold text-sky-200 hover:bg-slate-800"
         >
           Right →
         </button>
@@ -833,9 +994,13 @@ function MeteorDodgeGame() {
 
 export function GameDemoRunner({ demoKey }: GameDemoRunnerProps) {
   return (
-    <div className="min-h-full bg-[#05050A] px-4 py-8 text-[#F4F6FB]">
+    <div
+      className="min-h-[560px] px-4 py-8 text-white"
+      style={{ background: "linear-gradient(135deg, #102145 0%, #1B1440 50%, #0F2537 100%)" }}
+    >
       <div className="mb-6 text-center">
-        <span className="inline-block rounded-full border border-[#8B5CF6]/40 bg-[#8B5CF6]/15 px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#C4B5FD]">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-cyan-300/40 bg-slate-900/60 px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-cyan-200 backdrop-blur">
+          <Sparkles className="h-3 w-3" />
           Concept Demo · Playable Browser Game
         </span>
       </div>
@@ -845,9 +1010,12 @@ export function GameDemoRunner({ demoKey }: GameDemoRunnerProps) {
       {demoKey === "game2048" && <Game2048 />}
       {demoKey === "reaction" && <ReactionGame />}
       {demoKey === "meteordodge" && <MeteorDodgeGame />}
-      <p className="mt-8 text-center text-[11px] text-[#98A0B8]">
-        High scores are stored locally in your browser via localStorage.
-      </p>
+      <footer className="mx-auto mt-8 max-w-md space-y-2 border-t border-white/15 pt-4 text-center">
+        <p className="text-[11px] text-sky-200/80">
+          High scores are stored locally in your browser via localStorage.
+        </p>
+        <DemoCredit tone="dark" compact />
+      </footer>
     </div>
   );
 }

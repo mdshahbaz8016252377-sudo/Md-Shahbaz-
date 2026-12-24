@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { LogOut, Plus, Printer, Search } from "lucide-react";
+import { CreditCard, LogOut, Plus, Printer, Search } from "lucide-react";
+import type { AppRoute } from "../components/Navbar";
 import type {
   EnquiryRecord,
   InvoiceRecord,
@@ -41,6 +42,7 @@ interface ClientDashboardPageProps {
   onUserUpdated: (u: PublicUser) => void;
   onLogout: () => void;
   onLogoutAll: () => void;
+  onNavigate: (next: AppRoute, params?: { invoice?: string; amount?: number }) => void;
 }
 
 export function ClientDashboardPage({
@@ -51,6 +53,7 @@ export function ClientDashboardPage({
   onUserUpdated,
   onLogout,
   onLogoutAll,
+  onNavigate,
 }: ClientDashboardPageProps) {
   const [tab, setTab] = useState<ClientTab>("overview");
   const [loading, setLoading] = useState(true);
@@ -356,16 +359,38 @@ export function ClientDashboardPage({
                   </div>
 
                   <div className="rounded-xl border border-white/10 bg-[#0C0E18] p-6">
-                    <h2 className="font-display text-lg font-semibold text-[#F4F6FB]">
-                      {pick(lang, "Manual Payment Reference", "मैन्युअल भुगतान विवरण")}
-                    </h2>
-                    <p className="mt-1.5 text-xs text-[#98A0B8]">
-                      {pick(
-                        lang,
-                        "Pay any issued INR invoice directly via UPI or Bank Transfer and log your UTR inside the UPI / Payments tab.",
-                        "जारी किए गए चालान का भुगतान UPI या बैंक ट्रांसफर से करें और UTR संख्या दर्ज करें।"
-                      )}
-                    </p>
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div>
+                        <h2 className="font-display text-lg font-semibold text-[#F4F6FB]">
+                          {pick(lang, "Manual Payment Reference", "मैन्युअल भुगतान विवरण")}
+                        </h2>
+                        <p className="mt-1.5 text-xs text-[#98A0B8]">
+                          {pick(
+                            lang,
+                            "Pay any issued INR invoice directly via UPI or Bank Transfer and log your UTR inside the UPI / Payments tab.",
+                            "जारी किए गए चालान का भुगतान UPI या बैंक ट्रांसफर से करें और UTR संख्या दर्ज करें।"
+                          )}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const firstDue = payableInvoices[0];
+                          if (firstDue) {
+                            onNavigate("payment", {
+                              invoice: firstDue.invoiceNumber,
+                              amount: firstDue.balanceDueInr ?? firstDue.totalInr,
+                            });
+                          } else {
+                            onNavigate("payment");
+                          }
+                        }}
+                        className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-lg bg-[#00D4FF] px-4 py-2 text-xs font-semibold text-[#05050A] transition-opacity hover:opacity-90"
+                      >
+                        <CreditCard className="h-3.5 w-3.5" />
+                        {pick(lang, "Pay Now (UPI / QR)", "अभी भुगतान करें (UPI / QR)")}
+                      </button>
+                    </div>
                     <dl className="mt-4 space-y-2 text-xs">
                       <p><span className="text-[#98A0B8]">UPI ID:</span> {upiId}</p>
                       <p><span className="text-[#98A0B8]">Bank:</span> {bankInfo}</p>
@@ -536,14 +561,33 @@ export function ClientDashboardPage({
                                 {formatINR(inv.balanceDueInr ?? inv.totalInr)}
                               </td>
                               <td className="px-5 py-3 text-right">
-                                <button
-                                  type="button"
-                                  onClick={() => setPrintInvoice(inv)}
-                                  className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-[#00D4FF] hover:underline"
-                                >
-                                  <Printer className="h-3.5 w-3.5" />
-                                  {pick(lang, "View / PDF", "देखें / PDF")}
-                                </button>
+                                <div className="inline-flex items-center justify-end gap-2">
+                                  {inv.status !== "PAID" &&
+                                    inv.status !== "CANCELLED" &&
+                                    (inv.balanceDueInr ?? inv.totalInr) > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onNavigate("payment", {
+                                            invoice: inv.invoiceNumber,
+                                            amount: inv.balanceDueInr ?? inv.totalInr,
+                                          })
+                                        }
+                                        className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-emerald-400/50 bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/25"
+                                      >
+                                        <CreditCard className="h-3.5 w-3.5" />
+                                        {pick(lang, "Pay Now", "भुगतान करें")}
+                                      </button>
+                                    )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setPrintInvoice(inv)}
+                                    className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-[#00D4FF] hover:underline"
+                                  >
+                                    <Printer className="h-3.5 w-3.5" />
+                                    {pick(lang, "View / PDF", "देखें / PDF")}
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           );
@@ -556,6 +600,40 @@ export function ClientDashboardPage({
 
               {tab === "payments" && (
                 <div className="space-y-6">
+                  <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#00D4FF]/35 bg-[#0C0E18] p-5">
+                    <div>
+                      <h2 className="font-display text-base font-semibold text-[#F4F6FB]">
+                        {pick(lang, "Pay Directly via UPI Apps or Official QR Code", "UPI ऐप्स या आधिकारिक QR कोड से भुगतान करें")}
+                      </h2>
+                      <p className="mt-1 text-xs text-[#98A0B8]">
+                        {pick(
+                          lang,
+                          "Open our dedicated /payment page with your invoice number and balance pre-filled.",
+                          "अपने चालान और राशि के साथ समर्पित /payment पेज खोलें।"
+                        )}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const selected =
+                          payableInvoices.find((i) => i.id === payInvoiceId) || payableInvoices[0];
+                        if (selected) {
+                          onNavigate("payment", {
+                            invoice: selected.invoiceNumber,
+                            amount: selected.balanceDueInr ?? selected.totalInr,
+                          });
+                        } else {
+                          onNavigate("payment");
+                        }
+                      }}
+                      className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-lg bg-[#00D4FF] px-4 py-2 text-xs font-semibold text-[#05050A] transition-opacity hover:opacity-90"
+                    >
+                      <CreditCard className="h-3.5 w-3.5" />
+                      {pick(lang, "Pay Now on /payment", "/payment पर भुगतान करें")}
+                    </button>
+                  </div>
+
                   <form
                     onSubmit={submitPayment}
                     className="rounded-xl border border-white/10 bg-[#0C0E18] p-6 space-y-4"
@@ -843,6 +921,13 @@ export function ClientDashboardPage({
           settings={settings}
           lang={lang}
           onClose={() => setPrintInvoice(null)}
+          onPayNow={(inv) => {
+            setPrintInvoice(null);
+            onNavigate("payment", {
+              invoice: inv.invoiceNumber,
+              amount: inv.balanceDueInr ?? inv.totalInr,
+            });
+          }}
         />
       )}
 

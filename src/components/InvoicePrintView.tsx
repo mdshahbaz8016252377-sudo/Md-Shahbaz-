@@ -1,4 +1,4 @@
-import { Printer, X } from "lucide-react";
+import { CreditCard, Printer, X } from "lucide-react";
 import type { InvoiceRecord, Language, SiteSetting } from "../types";
 import {
   DEFAULT_BRAND_LOGO,
@@ -6,6 +6,7 @@ import {
   formatINR,
   getSettingValue,
   getStatusMeta,
+  isSettingEnabled,
   pick,
   safeAssetOrHttpUrl,
 } from "../lib/format";
@@ -15,6 +16,7 @@ interface InvoicePrintViewProps {
   settings: SiteSetting[];
   lang: Language;
   onClose: () => void;
+  onPayNow?: (invoice: InvoiceRecord) => void;
 }
 
 export function InvoicePrintView({
@@ -22,7 +24,16 @@ export function InvoicePrintView({
   settings,
   lang,
   onClose,
+  onPayNow,
 }: InvoicePrintViewProps) {
+  const upiEnabled = isSettingEnabled(settings, "upi_enabled", true);
+  const payBtnVisible = isSettingEnabled(settings, "upi_pay_button_visible", true);
+  const canPay =
+    upiEnabled &&
+    payBtnVisible &&
+    invoice.status !== "PAID" &&
+    invoice.status !== "CANCELLED" &&
+    (invoice.balanceDueInr ?? invoice.totalInr) > 0;
   const brand = getSettingValue(settings, "brand_name", lang, "SHAHBAZ TECH LABS");
   const rawLogo = getSettingValue(settings, "brand_logo", lang, DEFAULT_BRAND_LOGO);
   const brandLogo = safeAssetOrHttpUrl(rawLogo) || DEFAULT_BRAND_LOGO;
@@ -32,6 +43,7 @@ export function InvoicePrintView({
   const gst = getSettingValue(settings, "gst_number", lang);
   const upi = getSettingValue(settings, "upi_id", lang);
   const bank = getSettingValue(settings, "bank_details", lang);
+  const upiInstructions = getSettingValue(settings, "upi_instructions", lang, "");
   const statusMeta = getStatusMeta(invoice.status, lang);
 
   return (
@@ -43,6 +55,16 @@ export function InvoicePrintView({
             <span className={statusMeta.tone}>{statusMeta.label}</span>
           </p>
           <div className="flex items-center gap-2">
+            {onPayNow && canPay && (
+              <button
+                type="button"
+                onClick={() => onPayNow(invoice)}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-400/50 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/25"
+              >
+                <CreditCard className="h-3.5 w-3.5" />
+                {pick(lang, "Pay Now", "भुगतान करें")}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => window.print()}
@@ -185,7 +207,24 @@ export function InvoicePrintView({
             </p>
             <p>UPI ID: {upi}</p>
             <p>Bank Transfer: {bank}</p>
+            {upiInstructions && <p className="pt-1 opacity-80">{upiInstructions}</p>}
             {invoice.notes && <p className="pt-2 opacity-80">{invoice.notes}</p>}
+            {onPayNow && canPay && (
+              <div className="no-print pt-3">
+                <button
+                  type="button"
+                  onClick={() => onPayNow(invoice)}
+                  className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-[#00D4FF] px-4 py-2 text-xs font-bold text-[#05050A] hover:opacity-90"
+                >
+                  <CreditCard className="h-3.5 w-3.5" />
+                  {pick(
+                    lang,
+                    `Pay Now via UPI / QR (${formatINR(invoice.balanceDueInr ?? invoice.totalInr)})`,
+                    `UPI / QR से अभी भुगतान करें (${formatINR(invoice.balanceDueInr ?? invoice.totalInr)})`
+                  )}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>

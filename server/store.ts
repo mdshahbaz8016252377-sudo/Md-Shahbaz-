@@ -4,6 +4,11 @@ import path from "path";
 import type {
   SiteSetting,
   CmsSection,
+  CmsPage,
+  ThemeConfig,
+  MediaAssetRecord,
+  CmsRevision,
+  CmsDraftState,
   ServiceItem,
   PricingPlan,
   PortfolioItem,
@@ -17,15 +22,26 @@ import type {
   PublicUser,
   UserRole,
   Language,
+  OfferRecord,
+  CouponRecord,
+  TestimonialRecord,
+  BlogPostRecord,
+  NavMenuItem,
+  FooterConfig,
 } from "../src/types.ts";
 import {
   createInitialSettings,
   createInitialCmsSections,
+  createInitialPages,
+  createInitialTheme,
+  createInitialNavigation,
+  createInitialFooter,
   createInitialServices,
   createInitialPricingPlans,
   createInitialPortfolio,
   createInitialChatbotKb,
 } from "./seedData.ts";
+import { createConceptDemoPortfolioItems } from "../src/demos/demoRegistry.ts";
 
 export interface StoredUser extends PublicUser {
   passwordHash: string; // format: salt:derivedHex (scrypt)
@@ -45,6 +61,19 @@ export interface DatabaseSchema {
   passwordResetTokens: PasswordResetTokenRecord[];
   settings: SiteSetting[];
   sections: CmsSection[];
+  pages: CmsPage[];
+  theme: ThemeConfig;
+  mediaAssets: MediaAssetRecord[];
+  cmsRevisions: CmsRevision[];
+  cmsRedoStack: CmsRevision[];
+  cmsDraft: CmsDraftState | null;
+  cmsPublishedAt: string;
+  navigation: NavMenuItem[];
+  footer: FooterConfig;
+  offers: OfferRecord[];
+  coupons: CouponRecord[];
+  testimonials: TestimonialRecord[];
+  blogPosts: BlogPostRecord[];
   services: ServiceItem[];
   pricingPlans: PricingPlan[];
   portfolio: PortfolioItem[];
@@ -62,11 +91,25 @@ const DATA_DIR = path.resolve(process.cwd(), "data");
 const DB_FILE = path.join(DATA_DIR, "db.json");
 
 function createFreshDb(): DatabaseSchema {
+  const ts = new Date().toISOString();
   return {
     users: [],
     passwordResetTokens: [],
     settings: createInitialSettings(),
     sections: createInitialCmsSections(),
+    pages: createInitialPages(),
+    theme: createInitialTheme(),
+    mediaAssets: [],
+    cmsRevisions: [],
+    cmsRedoStack: [],
+    cmsDraft: null,
+    cmsPublishedAt: ts,
+    navigation: createInitialNavigation(),
+    footer: createInitialFooter(),
+    offers: [],
+    coupons: [],
+    testimonials: [],
+    blogPosts: [],
     services: createInitialServices(),
     pricingPlans: createInitialPricingPlans(),
     portfolio: createInitialPortfolio(),
@@ -107,16 +150,89 @@ export function loadDb(): DatabaseSchema {
       ...parsedSettings,
       ...fresh.settings.filter((s) => !existingSettingKeys.has(s.key)),
     ];
-    cachedDb = {
+    const rawPortfolio = Array.isArray(parsed.portfolio) ? parsed.portfolio : fresh.portfolio;
+    const canonicalDemos = new Map(
+      createConceptDemoPortfolioItems().map((d) => [d.demoKey || d.id, d])
+    );
+    let portfolioRepaired = false;
+    const reconciledPortfolio = rawPortfolio.map((item) => {
+      if (!item.demoKey || !item.isConceptDemo) return item;
+      const canonical = canonicalDemos.get(item.demoKey);
+      if (!canonical) return item;
+      const localThumb = typeof item.thumbnailUrl === "string" ? item.thumbnailUrl : "";
+      const isMissingLocalThumb =
+        localThumb.startsWith("/src/assets/images/") &&
+        !fs.existsSync(path.resolve(process.cwd(), localThumb.replace(/^\/+/, "")));
+      const fixedThumb = !localThumb || isMissingLocalThumb ? canonical.thumbnailUrl : localThumb;
+      const rawShots = Array.isArray(item.screenshots) ? item.screenshots : [];
+      const fixedShots: string[] = rawShots
+        .map((shot) => {
+          if (
+            typeof shot === "string" &&
+            shot.startsWith("/src/assets/images/") &&
+            !fs.existsSync(path.resolve(process.cwd(), shot.replace(/^\/+/, "")))
+          ) {
+            portfolioRepaired = true;
+            return canonical.thumbnailUrl || "";
+          }
+          return typeof shot === "string" ? shot : "";
+        })
+        .filter((s) => Boolean(s));
+      if (fixedThumb !== localThumb) {
+        portfolioRepaired = true;
+      }
+      return {
+        ...item,
+        thumbnailUrl: fixedThumb,
+        screenshots: fixedShots.length > 0 ? fixedShots : canonical.screenshots,
+      };
+    });
+
+    const parsedPages =
+      Array.isArray(parsed.pages) && parsed.pages.length > 0 ? parsed.pages : fresh.pages;
+    const existingPageSlugs = new Set(parsedPages.map((p) => p.slug));
+    const mergedPages = [
+      ...parsedPages,
+      ...fresh.pages.filter((p) => !existingPageSlugs.has(p.slug)),
+    ];
+
+    const mergedTheme: ThemeConfig =
+      parsed.theme && typeof parsed.theme === "object"
+        ? { ...fresh.theme, ...parsed.theme }
+        : fresh.theme;
+
+    const nextDb: DatabaseSchema = {
       users: Array.isArray(parsed.users) ? parsed.users : [],
       passwordResetTokens: Array.isArray(parsed.passwordResetTokens)
         ? parsed.passwordResetTokens
         : [],
       settings: mergedSettings,
       sections: Array.isArray(parsed.sections) && parsed.sections.length > 0 ? parsed.sections : fresh.sections,
+      pages: mergedPages,
+      theme: mergedTheme,
+      mediaAssets: Array.isArray(parsed.mediaAssets) ? parsed.mediaAssets : [],
+      cmsRevisions: Array.isArray(parsed.cmsRevisions) ? parsed.cmsRevisions : [],
+      cmsRedoStack: Array.isArray(parsed.cmsRedoStack) ? parsed.cmsRedoStack : [],
+      cmsDraft: parsed.cmsDraft && typeof parsed.cmsDraft === "object" ? parsed.cmsDraft : null,
+      cmsPublishedAt:
+        typeof parsed.cmsPublishedAt === "string" && parsed.cmsPublishedAt
+          ? parsed.cmsPublishedAt
+          : fresh.cmsPublishedAt,
+      navigation:
+        Array.isArray(parsed.navigation) && parsed.navigation.length > 0
+          ? parsed.navigation
+          : fresh.navigation,
+      footer:
+        parsed.footer && typeof parsed.footer === "object"
+          ? { ...fresh.footer, ...parsed.footer }
+          : fresh.footer,
+      offers: Array.isArray(parsed.offers) ? parsed.offers : [],
+      coupons: Array.isArray(parsed.coupons) ? parsed.coupons : [],
+      testimonials: Array.isArray(parsed.testimonials) ? parsed.testimonials : [],
+      blogPosts: Array.isArray(parsed.blogPosts) ? parsed.blogPosts : [],
       services: Array.isArray(parsed.services) ? parsed.services : fresh.services,
       pricingPlans: Array.isArray(parsed.pricingPlans) ? parsed.pricingPlans : fresh.pricingPlans,
-      portfolio: Array.isArray(parsed.portfolio) ? parsed.portfolio : fresh.portfolio,
+      portfolio: reconciledPortfolio,
       enquiries: Array.isArray(parsed.enquiries) ? parsed.enquiries : [],
       projects: Array.isArray(parsed.projects) ? parsed.projects : [],
       invoices: Array.isArray(parsed.invoices) ? parsed.invoices : [],
@@ -126,7 +242,11 @@ export function loadDb(): DatabaseSchema {
       auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
       invoiceSeq: typeof parsed.invoiceSeq === "number" ? parsed.invoiceSeq : 1,
     };
-    return cachedDb;
+    cachedDb = nextDb;
+    if (portfolioRepaired) {
+      saveDb(nextDb);
+    }
+    return nextDb;
   } catch {
     const fallback = createFreshDb();
     saveDb(fallback);
@@ -388,6 +508,15 @@ export function isSafeAssetOrHttpUrl(url: string): boolean {
   if (!url) return true;
   const trimmed = url.trim();
   if (/^\/(?:src\/assets\/images|assets\/aistudio|uploads)\/[a-zA-Z0-9._-]+$/.test(trimmed)) {
+    return true;
+  }
+  return isSafeHttpUrl(trimmed);
+}
+
+export function isSafeVideoUrl(url: string): boolean {
+  if (!url) return true;
+  const trimmed = url.trim();
+  if (/^\/uploads\/[a-zA-Z0-9._-]+\.(?:mp4|webm|ogg)$/i.test(trimmed)) {
     return true;
   }
   return isSafeHttpUrl(trimmed);

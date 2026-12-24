@@ -1,12 +1,24 @@
 import type {
   SiteSetting,
   CmsSection,
+  CmsPage,
+  ThemeConfig,
   ServiceItem,
   PricingPlan,
   PortfolioItem,
   ChatbotKbItem,
+  NavMenuItem,
+  FooterConfig,
 } from "../src/types.ts";
 import { createConceptDemoPortfolioItems } from "../src/demos/demoRegistry.ts";
+import {
+  DEFAULT_CONTACT_FORM_LABELS,
+  DEFAULT_ESTIMATOR_RATES,
+  DEFAULT_PROCESS_STEPS,
+  DEFAULT_STUDIO_IMAGES,
+  DEFAULT_TECH_STACK,
+  STRUCTURED_SETTING_KEYS,
+} from "../src/lib/siteBlocks.ts";
 
 const now = () => new Date().toISOString();
 
@@ -105,8 +117,8 @@ export function createInitialSettings(): SiteSetting[] {
     },
     {
       key: "business_address",
-      labelEn: "Registered Address",
-      labelHi: "व्यवसाय पता",
+      labelEn: "Business Address (Digital Card, Contact & Footer)",
+      labelHi: "व्यवसाय पता (डिजिटल कार्ड, संपर्क और फ़ुटर)",
       valueEn: "Alam Nagar, Sahi Road, Burnpur, Asansol, West Bengal – 713325, India.",
       valueHi: "आलम नगर, साही रोड, बर्नपुर, आसनसोल, पश्चिम बंगाल – 713325, भारत।",
       group: "contact",
@@ -167,6 +179,26 @@ export function createInitialSettings(): SiteSetting[] {
       updatedAt: ts,
     },
     {
+      key: "upi_instructions",
+      labelEn: "UPI Payment Instructions",
+      labelHi: "UPI भुगतान निर्देश",
+      valueEn:
+        "Pay via any UPI app (PhonePe, Google Pay, Paytm, BHIM) or scan the official QR code. After transfer, share your 12-digit UTR / Reference number for manual verification. Invoices remain Pending until bank credit is confirmed.",
+      valueHi:
+        "किसी भी UPI ऐप (PhonePe, Google Pay, Paytm, BHIM) से भुगतान करें या आधिकारिक QR कोड स्कैन करें। भुगतान के बाद सत्यापन हेतु 12-अंकों का UTR नंबर साझा करें। बैंक क्रेडिट की पुष्टि होने तक चालान लंबित (Pending) रहेगा।",
+      group: "billing",
+      updatedAt: ts,
+    },
+    {
+      key: "upi_pay_button_visible",
+      labelEn: "Show Pay Now Buttons",
+      labelHi: "Pay Now बटन दिखाएं",
+      valueEn: "true",
+      valueHi: "true",
+      group: "billing",
+      updatedAt: ts,
+    },
+    {
       key: "social_instagram",
       labelEn: "Instagram URL",
       labelHi: "Instagram लिंक",
@@ -188,8 +220,8 @@ export function createInitialSettings(): SiteSetting[] {
       key: "social_linkedin",
       labelEn: "LinkedIn URL",
       labelHi: "LinkedIn लिंक",
-      valueEn: "[PLACEHOLDER: https://linkedin.com/in/your-profile]",
-      valueHi: "[प्लेसहोल्डर: https://linkedin.com/in/your-profile]",
+      valueEn: "https://www.linkedin.com/in/mohammad-shahbaz-847184236/",
+      valueHi: "https://www.linkedin.com/in/mohammad-shahbaz-847184236/",
       group: "social",
       updatedAt: ts,
     },
@@ -242,6 +274,51 @@ export function createInitialSettings(): SiteSetting[] {
       valueEn: "/assets/aistudio/file_00000000184881f48ae204b19038c63e_7f894882.png",
       valueHi: "/assets/aistudio/file_00000000184881f48ae204b19038c63e_7f894882.png",
       group: "brand",
+      updatedAt: ts,
+    },
+    {
+      key: STRUCTURED_SETTING_KEYS.homeProcessSteps,
+      labelEn: "Home Process Steps (JSON)",
+      labelHi: "होम कार्य प्रक्रिया चरण (JSON)",
+      valueEn: JSON.stringify(DEFAULT_PROCESS_STEPS),
+      valueHi: JSON.stringify(DEFAULT_PROCESS_STEPS),
+      group: "brand",
+      updatedAt: ts,
+    },
+    {
+      key: STRUCTURED_SETTING_KEYS.studioImages,
+      labelEn: "Studio Architecture & Workspace Images (JSON)",
+      labelHi: "स्टूडियो और कार्यक्षेत्र इमेज (JSON)",
+      valueEn: JSON.stringify(DEFAULT_STUDIO_IMAGES),
+      valueHi: JSON.stringify(DEFAULT_STUDIO_IMAGES),
+      group: "brand",
+      updatedAt: ts,
+    },
+    {
+      key: STRUCTURED_SETTING_KEYS.servicesTechStack,
+      labelEn: "Services Tech Stack Matrix (JSON)",
+      labelHi: "सेवा टेक्नोलॉजी स्टैक मैट्रिक्स (JSON)",
+      valueEn: JSON.stringify(DEFAULT_TECH_STACK),
+      valueHi: JSON.stringify(DEFAULT_TECH_STACK),
+      group: "brand",
+      updatedAt: ts,
+    },
+    {
+      key: STRUCTURED_SETTING_KEYS.contactFormLabels,
+      labelEn: "Contact Form Labels & Map Headings (JSON)",
+      labelHi: "संपर्क फ़ॉर्म लेबल और मानचित्र शीर्षक (JSON)",
+      valueEn: JSON.stringify(DEFAULT_CONTACT_FORM_LABELS),
+      valueHi: JSON.stringify(DEFAULT_CONTACT_FORM_LABELS),
+      group: "contact",
+      updatedAt: ts,
+    },
+    {
+      key: STRUCTURED_SETTING_KEYS.pricingEstimatorRates,
+      labelEn: "Pricing Scope Estimator INR Rates (JSON)",
+      labelHi: "मूल्य अनुमान कैलकुलेटर INR दरें (JSON)",
+      valueEn: JSON.stringify(DEFAULT_ESTIMATOR_RATES),
+      valueHi: JSON.stringify(DEFAULT_ESTIMATOR_RATES),
+      group: "billing",
       updatedAt: ts,
     },
   ];
@@ -952,4 +1029,239 @@ export function createInitialChatbotKb(): ChatbotKbItem[] {
       isActive: true,
     },
   ];
+}
+
+export function createInitialTheme(): ThemeConfig {
+  return {
+    preset: "obsidian-cyan",
+    primaryColor: "#00D4FF",
+    secondaryColor: "#8B5CF6",
+    backgroundColor: "#05050A",
+    surfaceColor: "#0C0E18",
+    textColor: "#F4F6FB",
+    mutedColor: "#98A0B8",
+    displayFont: "Plus Jakarta Sans",
+    bodyFont: "Manrope",
+    layoutWidth: "standard",
+    borderRadius: "rounded",
+    cardStyle: "bordered",
+    navbarStyle: "blur",
+    spacingDensity: "comfortable",
+    borderStyle: "subtle",
+    animationStyle: "smooth",
+    footerStyle: "standard",
+    updatedAt: now(),
+  };
+}
+
+export function createInitialNavigation(): NavMenuItem[] {
+  return [
+    { id: "nav_home", labelEn: "Home", labelHi: "होम", targetType: "route", target: "home", isVisible: true, sortOrder: 1 },
+    { id: "nav_services", labelEn: "Services", labelHi: "सेवाएं", targetType: "route", target: "services", isVisible: true, sortOrder: 2 },
+    { id: "nav_portfolio", labelEn: "Portfolio", labelHi: "पोर्टफोलियो", targetType: "route", target: "portfolio", isVisible: true, sortOrder: 3 },
+    { id: "nav_pricing", labelEn: "Pricing", labelHi: "मूल्य", targetType: "route", target: "pricing", isVisible: true, sortOrder: 4 },
+    { id: "nav_payment", labelEn: "Payments", labelHi: "भुगतान", targetType: "route", target: "payment", isVisible: true, sortOrder: 5 },
+    { id: "nav_about", labelEn: "About", labelHi: "परिचय", targetType: "route", target: "about", isVisible: false, sortOrder: 6 },
+    { id: "nav_contact", labelEn: "Contact", labelHi: "संपर्क", targetType: "route", target: "contact", isVisible: true, sortOrder: 7 },
+  ];
+}
+
+export function createInitialFooter(): FooterConfig {
+  return {
+    taglineEn: "Innovating Ideas. Building the Future.",
+    taglineHi: "विचारों में नवाचार। भविष्य का निर्माण।",
+    copyrightEn: "All rights reserved.",
+    copyrightHi: "सर्वाधिकार सुरक्षित।",
+    noteEn: "Built with free & open-source technologies.",
+    noteHi: "मुफ़्त और ओपन-सोर्स तकनीकों से निर्मित।",
+    showSocials: true,
+    showLanguageToggle: true,
+    showDirections: true,
+  };
+}
+
+export function createInitialPages(): CmsPage[] {
+  const ts = now();
+  const defaultOg = "/assets/aistudio/IMG_20261223_213523_c17af352.jpg";
+  const defs: Array<{
+    id: string;
+    slug: string;
+    titleEn: string;
+    titleHi: string;
+    navLabelEn: string;
+    navLabelHi: string;
+    showInNav: boolean;
+    sortOrder: number;
+    metaTitleEn: string;
+    metaTitleHi: string;
+    metaDescriptionEn: string;
+    metaDescriptionHi: string;
+    keywords: string;
+  }> = [
+    {
+      id: "page_home",
+      slug: "home",
+      titleEn: "Home",
+      titleHi: "होम",
+      navLabelEn: "Home",
+      navLabelHi: "होम",
+      showInNav: true,
+      sortOrder: 1,
+      metaTitleEn: "SHAHBAZ TECH LABS — Innovating Ideas. Building the Future.",
+      metaTitleHi: "शहबाज़ टेक लैब्स — विचारों में नवाचार। भविष्य का निर्माण।",
+      metaDescriptionEn:
+        "Web development agency led by MD SHAHBAZ (Founder & CEO). Bilingual English/Hindi websites, interactive demos, client portal, CRM, and INR billing.",
+      metaDescriptionHi:
+        "मो. शहबाज़ (संस्थापक एवं सीईओ) के नेतृत्व में वेब डेवलपमेंट एजेंसी। द्विभाषी वेबसाइट, डेमो, क्लाइंट पोर्टल, CRM और INR बिलिंग।",
+      keywords: "shahbaz tech labs, web development india, asansol web agency, react, bilingual cms, upi billing",
+    },
+    {
+      id: "page_services",
+      slug: "services",
+      titleEn: "Services",
+      titleHi: "सेवाएं",
+      navLabelEn: "Services",
+      navLabelHi: "सेवाएं",
+      showInNav: true,
+      sortOrder: 2,
+      metaTitleEn: "Web Engineering Services | SHAHBAZ TECH LABS",
+      metaTitleHi: "वेब इंजीनियरिंग सेवाएं | शहबाज़ टेक लैब्स",
+      metaDescriptionEn:
+        "Custom web applications, business websites with bilingual CMS, client portals, CRM workflows, and ongoing maintenance built on open-source technologies.",
+      metaDescriptionHi:
+        "कस्टम वेब एप्लिकेशन, द्विभाषी CMS वेबसाइट, क्लाइंट पोर्टल, CRM वर्कफ़्लो और रखरखाव सेवाएं।",
+      keywords: "web engineering services, custom web apps, admin cms, client portal development",
+    },
+    {
+      id: "page_portfolio",
+      slug: "portfolio",
+      titleEn: "Portfolio & Concept Demos",
+      titleHi: "पोर्टफोलियो और कॉन्सेप्ट डेमो",
+      navLabelEn: "Portfolio",
+      navLabelHi: "पोर्टफोलियो",
+      showInNav: true,
+      sortOrder: 3,
+      metaTitleEn: "Portfolio & 32 Live Demos | SHAHBAZ TECH LABS",
+      metaTitleHi: "पोर्टफोलियो और 32 लाइव डेमो | शहबाज़ टेक लैब्स",
+      metaDescriptionEn:
+        "Explore 20 interactive website demos, 6 browser games, and 6 mobile app UI concepts engineered by SHAHBAZ TECH LABS.",
+      metaDescriptionHi:
+        "शहबाज़ टेक लैब्स के 20 वेबसाइट डेमो, 6 गेम डेमो और 6 मोबाइल ऐप UI कॉन्सेप्ट देखें।",
+      keywords: "portfolio, website demos, game demos, app demos, shahbaz tech labs",
+    },
+    {
+      id: "page_pricing",
+      slug: "pricing",
+      titleEn: "Pricing (INR)",
+      titleHi: "मूल्य निर्धारण (INR)",
+      navLabelEn: "Pricing",
+      navLabelHi: "मूल्य",
+      showInNav: true,
+      sortOrder: 4,
+      metaTitleEn: "Transparent INR Pricing & Scope Estimator | SHAHBAZ TECH LABS",
+      metaTitleHi: "पारदर्शी INR मूल्य और अनुमान कैलकुलेटर | शहबाज़ टेक लैब्स",
+      metaDescriptionEn:
+        "Indicative INR website and web app packages with zero-gateway-fee UPI payment workflow and interactive scope estimator.",
+      metaDescriptionHi:
+        "शून्य गेटवे शुल्क UPI भुगतान और इंटरएक्टिव अनुमान कैलकुलेटर के साथ INR वेब पैकेज।",
+      keywords: "web design pricing india, website cost inr, upi billing, scope estimator",
+    },
+    {
+      id: "page_payment",
+      slug: "payment",
+      titleEn: "Payments (UPI / QR)",
+      titleHi: "भुगतान (UPI / QR)",
+      navLabelEn: "Payments",
+      navLabelHi: "भुगतान",
+      showInNav: true,
+      sortOrder: 5,
+      metaTitleEn: "UPI & QR Payments | SHAHBAZ TECH LABS",
+      metaTitleHi: "UPI और QR भुगतान | शहबाज़ टेक लैब्स",
+      metaDescriptionEn:
+        "Pay invoices directly in INR via PhonePe, Google Pay, Paytm, BHIM, or official QR code with zero payment gateway fees.",
+      metaDescriptionHi:
+        "PhonePe, Google Pay, Paytm, BHIM या आधिकारिक QR कोड से सीधे INR में भुगतान करें।",
+      keywords: "upi payment, qr payment, shahbaz tech labs payment, inr invoice payment",
+    },
+    {
+      id: "page_about",
+      slug: "about",
+      titleEn: "About MD SHAHBAZ",
+      titleHi: "मो. शहबाज़ के बारे में",
+      navLabelEn: "About",
+      navLabelHi: "परिचय",
+      showInNav: false,
+      sortOrder: 6,
+      metaTitleEn: "About MD SHAHBAZ — Founder & CEO | SHAHBAZ TECH LABS",
+      metaTitleHi: "मो. शहबाज़ — संस्थापक एवं सीईओ | शहबाज़ टेक लैब्स",
+      metaDescriptionEn:
+        "Meet MD SHAHBAZ, Founder & CEO of SHAHBAZ TECH LABS in Asansol, West Bengal — focused on modern, responsive, open-source web engineering.",
+      metaDescriptionHi:
+        "आसनसोल, पश्चिम बंगाल से शहबाज़ टेक लैब्स के संस्थापक एवं सीईओ मो. शहबाज़ से मिलें।",
+      keywords: "md shahbaz, founder shahbaz tech labs, asansol web developer",
+    },
+    {
+      id: "page_contact",
+      slug: "contact",
+      titleEn: "Contact & Enquiry",
+      titleHi: "संपर्क और पूछताछ",
+      navLabelEn: "Contact",
+      navLabelHi: "संपर्क",
+      showInNav: true,
+      sortOrder: 7,
+      metaTitleEn: "Contact SHAHBAZ TECH LABS | Start a Project",
+      metaTitleHi: "संपर्क करें | शहबाज़ टेक लैब्स",
+      metaDescriptionEn:
+        "Submit a project enquiry or connect directly via WhatsApp, phone, email, or LinkedIn with SHAHBAZ TECH LABS.",
+      metaDescriptionHi:
+        "प्रोजेक्ट पूछताछ भेजें या व्हाट्सएप, फ़ोन, ईमेल व लिंक्डइन के माध्यम से जुड़ें।",
+      keywords: "contact shahbaz tech labs, hire web developer india, project enquiry",
+    },
+    {
+      id: "page_blog",
+      slug: "blog",
+      titleEn: "Blog & Updates",
+      titleHi: "ब्लॉग और अपडेट",
+      navLabelEn: "Blog",
+      navLabelHi: "ब्लॉग",
+      showInNav: false,
+      sortOrder: 8,
+      metaTitleEn: "Blog & Engineering Updates | SHAHBAZ TECH LABS",
+      metaTitleHi: "ब्लॉग और इंजीनियरिंग अपडेट | शहबाज़ टेक लैब्स",
+      metaDescriptionEn:
+        "Articles, architecture notes, release updates, and digital product guides from MD SHAHBAZ and SHAHBAZ TECH LABS.",
+      metaDescriptionHi:
+        "मो. शहबाज़ और शहबाज़ टेक लैब्स के लेख, आर्किटेक्चर नोट्स और उत्पाद गाइड।",
+      keywords: "shahbaz tech labs blog, web architecture articles, digital engineering guides",
+    },
+  ];
+
+  return defs.map((d) => ({
+    id: d.id,
+    slug: d.slug,
+    titleEn: d.titleEn,
+    titleHi: d.titleHi,
+    navLabelEn: d.navLabelEn,
+    navLabelHi: d.navLabelHi,
+    bodyEn: "",
+    bodyHi: "",
+    bannerUrl: "",
+    videoUrl: "",
+    showInNav: d.showInNav,
+    isSystemPage: true,
+    status: "PUBLISHED",
+    sortOrder: d.sortOrder,
+    seo: {
+      metaTitleEn: d.metaTitleEn,
+      metaTitleHi: d.metaTitleHi,
+      metaDescriptionEn: d.metaDescriptionEn,
+      metaDescriptionHi: d.metaDescriptionHi,
+      keywords: d.keywords,
+      ogImageUrl: defaultOg,
+      canonicalUrl: "",
+      noIndex: false,
+    },
+    createdAt: ts,
+    updatedAt: ts,
+  }));
 }

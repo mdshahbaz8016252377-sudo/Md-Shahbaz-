@@ -21,13 +21,22 @@ import {
 } from "recharts";
 import type {
   AuditLogEntry,
+  BlogPostRecord,
   ChatbotKbItem,
+  CmsDraftStatus,
+  CmsPage,
+  CmsRevision,
   CmsSection,
+  CouponRecord,
   EnquiryRecord,
   EnquiryStatus,
+  FooterConfig,
   InvoiceRecord,
   Language,
+  MediaAssetRecord,
+  NavMenuItem,
   NotificationRecord,
+  OfferRecord,
   PaymentRecord,
   PortfolioItem,
   PricingPlan,
@@ -35,8 +44,11 @@ import type {
   ProjectRecord,
   ProjectStatus,
   PublicUser,
+  ServerBackupInfo,
   ServiceItem,
   SiteSetting,
+  TestimonialRecord,
+  ThemeConfig,
 } from "../types";
 import {
   DEFAULT_BRAND_LOGO,
@@ -53,6 +65,13 @@ import { AdminCmsPanel } from "../components/AdminCmsPanel";
 import { AdminCrmPanel } from "../components/AdminCrmPanel";
 import { AdminBillingPanel } from "../components/AdminBillingPanel";
 import { AdminProfilePanel } from "../components/AdminProfilePanel";
+import { AdminPagesSeoPanel } from "../components/AdminPagesSeoPanel";
+import { AdminThemePanel } from "../components/AdminThemePanel";
+import { AdminMediaLibraryPanel } from "../components/AdminMediaLibraryPanel";
+import { AdminRevisionsBackupPanel } from "../components/AdminRevisionsBackupPanel";
+import { AdminVisualBuilderPanel } from "../components/AdminVisualBuilderPanel";
+import { AdminOffersPricingPanel } from "../components/AdminOffersPricingPanel";
+import { AdminContentHubPanel } from "../components/AdminContentHubPanel";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { InvoicePrintView } from "../components/InvoicePrintView";
 import { ChangePasswordCard } from "../components/ChangePasswordCard";
@@ -60,6 +79,9 @@ import { ChangePasswordCard } from "../components/ChangePasswordCard";
 type AdminTab =
   | "overview"
   | "profile"
+  | "builder"
+  | "offers"
+  | "content"
   | "crm"
   | "clients"
   | "projects"
@@ -68,6 +90,10 @@ type AdminTab =
   | "billing"
   | "whatsapp"
   | "cms"
+  | "pages"
+  | "theme"
+  | "media"
+  | "backups"
   | "settings"
   | "account"
   | "notifications"
@@ -82,6 +108,10 @@ interface AdminDashboardPageProps {
   onLogout: () => void;
   onLogoutAll: () => void;
   onPublicDataChanged: () => void;
+  onPreviewDraft?: () => void;
+  onOpenCustomPage?: (slug: string) => void;
+  onOpenBlogPost?: (slug: string) => void;
+  onNavigate?: (next: "payment", params?: { invoice?: string; amount?: number }) => void;
 }
 
 export function AdminDashboardPage({
@@ -92,6 +122,10 @@ export function AdminDashboardPage({
   onLogout,
   onLogoutAll,
   onPublicDataChanged,
+  onPreviewDraft,
+  onOpenCustomPage,
+  onOpenBlogPost,
+  onNavigate,
 }: AdminDashboardPageProps) {
   const [tab, setTab] = useState<AdminTab>("overview");
   const [loading, setLoading] = useState(true);
@@ -106,6 +140,26 @@ export function AdminDashboardPage({
   const [users, setUsers] = useState<PublicUser[]>([]);
   const [settings, setSettings] = useState<SiteSetting[]>([]);
   const [sections, setSections] = useState<CmsSection[]>([]);
+  const [pages, setPages] = useState<CmsPage[]>([]);
+  const [themeConfig, setThemeConfig] = useState<ThemeConfig | null>(null);
+  const [mediaAssets, setMediaAssets] = useState<MediaAssetRecord[]>([]);
+  const [revisions, setRevisions] = useState<Array<Omit<CmsRevision, "snapshot">>>([]);
+  const [draftStatus, setDraftStatus] = useState<CmsDraftStatus>({
+    hasUnpublishedChanges: false,
+    draftUpdatedAt: null,
+    draftUpdatedBy: null,
+    publishedAt: null,
+  });
+  const [draftSections, setDraftSections] = useState<CmsSection[] | null>(null);
+  const [draftNavigation, setDraftNavigation] = useState<NavMenuItem[] | null>(null);
+  const [draftFooter, setDraftFooter] = useState<FooterConfig | null>(null);
+  const [draftOffers, setDraftOffers] = useState<OfferRecord[] | null>(null);
+  const [draftCoupons, setDraftCoupons] = useState<CouponRecord[] | null>(null);
+  const [draftTestimonials, setDraftTestimonials] = useState<TestimonialRecord[] | null>(null);
+  const [draftBlogPosts, setDraftBlogPosts] = useState<BlogPostRecord[] | null>(null);
+  const [draftServices, setDraftServices] = useState<ServiceItem[] | null>(null);
+  const [draftPricingPlans, setDraftPricingPlans] = useState<PricingPlan[] | null>(null);
+  const [serverBackups, setServerBackups] = useState<ServerBackupInfo[]>([]);
   const [services, setServices] = useState<ServiceItem[]>([]);
   const [pricingPlans, setPricingPlans] = useState<PricingPlan[]>([]);
   const [portfolio, setPortfolio] = useState<PortfolioItem[]>([]);
@@ -117,6 +171,13 @@ export function AdminDashboardPage({
   const [adminNotifications, setAdminNotifications] = useState<NotificationRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [aiConfigured, setAiConfigured] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+  const [navigation, setNavigation] = useState<NavMenuItem[]>([]);
+  const [footerConfig, setFooterConfig] = useState<FooterConfig | null>(null);
+  const [offers, setOffers] = useState<OfferRecord[]>([]);
+  const [coupons, setCoupons] = useState<CouponRecord[]>([]);
+  const [testimonials, setTestimonials] = useState<TestimonialRecord[]>([]);
+  const [blogPosts, setBlogPosts] = useState<BlogPostRecord[]>([]);
 
   const [printInvoice, setPrintInvoice] = useState<InvoiceRecord | null>(null);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -212,6 +273,21 @@ export function AdminDashboardPage({
       setUsers(data.users || []);
       setSettings(data.settings || []);
       setSections(data.sections || []);
+      setPages(data.pages || []);
+      setThemeConfig(data.theme || null);
+      setMediaAssets(data.mediaAssets || []);
+      setRevisions(data.revisions || []);
+      if (data.draftStatus) setDraftStatus(data.draftStatus);
+      setDraftSections(data.draftSections || null);
+      setDraftNavigation(data.draftNavigation || null);
+      setDraftFooter(data.draftFooter || null);
+      setDraftOffers(data.draftOffers || null);
+      setDraftCoupons(data.draftCoupons || null);
+      setDraftTestimonials(data.draftTestimonials || null);
+      setDraftBlogPosts(data.draftBlogPosts || null);
+      setDraftServices(data.draftServices || null);
+      setDraftPricingPlans(data.draftPricingPlans || null);
+      setServerBackups(data.backups || []);
       setServices(data.services || []);
       setPricingPlans(data.pricingPlans || []);
       setPortfolio(data.portfolio || []);
@@ -223,6 +299,13 @@ export function AdminDashboardPage({
       setAdminNotifications(data.notifications || []);
       setAuditLogs(data.auditLogs || []);
       setAiConfigured(Boolean(data.aiConfigured));
+      setCanRedo(Boolean(data.canRedo));
+      setNavigation(data.navigation || []);
+      setFooterConfig(data.footer || null);
+      setOffers(data.offers || []);
+      setCoupons(data.coupons || []);
+      setTestimonials(data.testimonials || []);
+      setBlogPosts(data.blogPosts || []);
     } finally {
       setLoading(false);
     }
@@ -529,15 +612,25 @@ export function AdminDashboardPage({
 
   const tabs: Array<{ id: AdminTab; label: string }> = [
     { id: "overview", label: "Website Overview" },
+    { id: "builder", label: "Visual Builder" },
+    { id: "offers", label: `Offers & Coupons${offers.length ? ` (${offers.length})` : ""}` },
+    { id: "content", label: "Nav, Blog & Blocks" },
     { id: "profile", label: "My Profile" },
     { id: "crm", label: `Enquiries (${enquiries.length})` },
     { id: "clients", label: `Clients (${clients.length})` },
     { id: "projects", label: `Projects (${projects.length})` },
     { id: "catalog", label: "Services & Pricing" },
-    { id: "portfolio", label: "Portfolio" },
+    { id: "portfolio", label: "Portfolio CMS" },
     { id: "billing", label: `Invoices${pendingVerifications ? ` (${pendingVerifications})` : ""}` },
     { id: "whatsapp", label: "WhatsApp Settings" },
-    { id: "cms", label: "Website CMS" },
+    { id: "cms", label: `Website CMS (${sections.length})` },
+    { id: "pages", label: `Pages & SEO (${pages.length})` },
+    { id: "theme", label: "Theme & Layout" },
+    { id: "media", label: `Media Library (${mediaAssets.length})` },
+    {
+      id: "backups",
+      label: draftStatus.hasUnpublishedChanges ? "Drafts & Backups *" : "Drafts & Backups",
+    },
     { id: "settings", label: "CMS Settings" },
     { id: "account", label: "Account Settings" },
     { id: "notifications", label: "Notifications" },
@@ -908,14 +1001,18 @@ export function AdminDashboardPage({
                     <div className="mt-3 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
                       {(
                         [
+                          { id: "builder", title: "Visual Website Builder", meta: "Drag & drop live editor" },
+                          { id: "offers", title: "Offers & Coupons", meta: `${offers.length} offers · ${coupons.length} coupons` },
+                          { id: "content", title: "Nav, Blog & Blocks", meta: `${blogPosts.length} posts · site blocks` },
                           { id: "crm", title: "Enquiries (CRM)", meta: `${enquiries.length} recorded` },
                           { id: "clients", title: "Clients & Projects", meta: `${clients.length} clients · ${projects.length} projects` },
                           { id: "catalog", title: "Services & Pricing", meta: `${services.length} services · ${pricingPlans.length} plans` },
-                          { id: "portfolio", title: "Portfolio Demos", meta: `${portfolio.length} live demos` },
+                          { id: "portfolio", title: "Portfolio CMS & Projects", meta: `${portfolio.length} projects & demos` },
                           { id: "billing", title: "Invoice Management", meta: `${invoices.length} INR invoices` },
-                          { id: "whatsapp", title: "WhatsApp Settings", meta: "Number, welcome & toggle" },
                           { id: "cms", title: "Website CMS", meta: `${sections.length} bilingual sections` },
-                          { id: "settings", title: "Brand & Site Settings", meta: `${settings.length} settings` },
+                          { id: "media", title: "Media Manager", meta: `${mediaAssets.length} images & videos` },
+                          { id: "theme", title: "Design & Theme", meta: "Colors, fonts & spacing" },
+                          { id: "backups", title: "Drafts & Backups", meta: "Undo, redo & restore" },
                         ] as Array<{ id: AdminTab; title: string; meta: string }>
                       ).map((card) => (
                         <button
@@ -1030,11 +1127,119 @@ export function AdminDashboardPage({
                   lang={lang}
                   token={token}
                   sections={sections}
+                  pages={pages}
+                  draftStatus={draftStatus}
+                  draftSections={draftSections}
+                  draftServices={draftServices}
+                  draftPricingPlans={draftPricingPlans}
+                  onPreviewDraft={onPreviewDraft}
                   settings={settings}
                   services={services}
                   pricingPlans={pricingPlans}
                   portfolio={portfolio}
                   onRefresh={refreshAll}
+                  onMessage={showMsg}
+                />
+              )}
+
+              {tab === "pages" && (
+                <AdminPagesSeoPanel
+                  lang={lang}
+                  token={token}
+                  pages={pages}
+                  onRefresh={refreshAll}
+                  onMessage={showMsg}
+                  onOpenCustomPage={onOpenCustomPage}
+                />
+              )}
+
+              {tab === "theme" && themeConfig && (
+                <AdminThemePanel
+                  lang={lang}
+                  token={token}
+                  theme={themeConfig}
+                  onRefresh={refreshAll}
+                  onMessage={showMsg}
+                />
+              )}
+
+              {tab === "media" && (
+                <AdminMediaLibraryPanel
+                  lang={lang}
+                  token={token}
+                  mediaAssets={mediaAssets}
+                  onRefresh={refreshAll}
+                  onMessage={showMsg}
+                />
+              )}
+
+              {tab === "builder" && (
+                <AdminVisualBuilderPanel
+                  lang={lang}
+                  token={token}
+                  sections={sections}
+                  draftSections={draftSections}
+                  pages={pages}
+                  draftStatus={draftStatus}
+                  canRedo={canRedo}
+                  onRefresh={refreshAll}
+                  onPreviewDraft={() => onPreviewDraft?.()}
+                  onMessage={showMsg}
+                />
+              )}
+
+              {tab === "offers" && (
+                <AdminOffersPricingPanel
+                  lang={lang}
+                  token={token}
+                  offers={offers}
+                  coupons={coupons}
+                  draftOffers={draftOffers}
+                  draftCoupons={draftCoupons}
+                  draftStatus={draftStatus}
+                  onPreviewDraft={onPreviewDraft}
+                  services={services}
+                  pricingPlans={pricingPlans}
+                  onOpenCatalog={() => setTab("catalog")}
+                  onRefresh={refreshAll}
+                  onMessage={showMsg}
+                />
+              )}
+
+              {tab === "content" && (
+                <AdminContentHubPanel
+                  lang={lang}
+                  token={token}
+                  settings={settings}
+                  navigation={navigation}
+                  footer={footerConfig}
+                  testimonials={testimonials}
+                  blogPosts={blogPosts}
+                  chatbotKb={chatbotKb}
+                  pages={pages}
+                  draftStatus={draftStatus}
+                  draftNavigation={draftNavigation}
+                  draftFooter={draftFooter}
+                  draftTestimonials={draftTestimonials}
+                  draftBlogPosts={draftBlogPosts}
+                  onPreviewDraft={onPreviewDraft}
+                  onOpenBlogPost={onOpenBlogPost}
+                  onRefresh={refreshAll}
+                  onMessage={showMsg}
+                />
+              )}
+
+              {tab === "backups" && (
+                <AdminRevisionsBackupPanel
+                  lang={lang}
+                  token={token}
+                  draftStatus={draftStatus}
+                  revisions={revisions}
+                  backups={serverBackups}
+                  canRedo={canRedo}
+                  onRefresh={refreshAll}
+                  onPreviewDraft={() => onPreviewDraft?.()}
+                  onDownloadBackup={() => void downloadBackup()}
                   onMessage={showMsg}
                 />
               )}
@@ -1739,6 +1944,17 @@ export function AdminDashboardPage({
           settings={settings}
           lang={lang}
           onClose={() => setPrintInvoice(null)}
+          onPayNow={
+            onNavigate
+              ? (inv) => {
+                  setPrintInvoice(null);
+                  onNavigate("payment", {
+                    invoice: inv.invoiceNumber,
+                    amount: inv.balanceDueInr ?? inv.totalInr,
+                  });
+                }
+              : undefined
+          }
         />
       )}
 

@@ -55,11 +55,19 @@ export interface SiteSetting {
   updatedAt: string;
 }
 
+export type CmsSectionLayoutVariant =
+  | "default"
+  | "split-left"
+  | "split-right"
+  | "centered"
+  | "banner"
+  | "card";
+
 export interface CmsSection {
   id: string;
-  sectionNumber: number; // 1..29
+  sectionNumber: number; // 1..29+ (custom sections continue numbering)
   key: string;
-  page: "home" | "services" | "portfolio" | "pricing" | "about" | "contact" | "portal";
+  page: string; // system page id ("home", "services", ...) or custom page slug
   sortOrder: number;
   isVisible: boolean;
   titleEn: string;
@@ -70,6 +78,17 @@ export interface CmsSection {
   bodyHi: string;
   ctaLabelEn: string;
   ctaLabelHi: string;
+  imageUrl?: string;
+  bannerUrl?: string;
+  videoUrl?: string;
+  layoutVariant?: CmsSectionLayoutVariant;
+  bgAccent?: string;
+  bgColor?: string;
+  padding?: "compact" | "normal" | "spacious";
+  borderStyle?: "default" | "glow" | "none";
+  animation?: "none" | "fade-up" | "zoom-in" | "slide-left";
+  ctaUrl?: string;
+  isCustom?: boolean;
   updatedAt: string;
 }
 
@@ -109,6 +128,22 @@ export interface PricingPlan {
 }
 
 export type PortfolioDemoType = "WEBSITE" | "GAME" | "APP" | "EXTERNAL";
+export type CompletedProjectCategory = "Website" | "App" | "Game" | "Other";
+export type CompletedProjectStatus =
+  | "COMPLETED"
+  | "PUBLISHED"
+  | "UNPUBLISHED"
+  | "PRIVATE";
+export type CompletedPaymentStatus = "PENDING" | "PARTIALLY_PAID" | "PAID";
+
+export interface ProjectDeliverableFile {
+  id: string;
+  filename: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedAt: string;
+}
 
 export interface PortfolioItem {
   id: string;
@@ -128,6 +163,18 @@ export interface PortfolioItem {
   thumbnailUrl?: string;
   screenshots?: string[];
   isConceptDemo?: boolean;
+  // Admin Completed Project Upload System fields
+  isCompletedProject?: boolean;
+  customerName?: string;
+  projectCategory?: CompletedProjectCategory;
+  demoUrl?: string;
+  priceInr?: number;
+  showPricePublicly?: boolean;
+  completionDate?: string;
+  paymentStatus?: CompletedPaymentStatus;
+  projectStatus?: CompletedProjectStatus;
+  isFeatured?: boolean;
+  projectFiles?: ProjectDeliverableFile[];
 }
 
 export interface CrmActivity {
@@ -276,13 +323,310 @@ export interface AuditLogEntry {
   createdAt: string;
 }
 
+export interface PageSeoSettings {
+  metaTitleEn: string;
+  metaTitleHi: string;
+  metaDescriptionEn: string;
+  metaDescriptionHi: string;
+  keywords: string;
+  ogImageUrl: string;
+  canonicalUrl: string;
+  noIndex: boolean;
+}
+
+export type CmsPublishStatus = "DRAFT" | "PUBLISHED";
+
+export interface CmsPage {
+  id: string;
+  slug: string;
+  titleEn: string;
+  titleHi: string;
+  navLabelEn: string;
+  navLabelHi: string;
+  bodyEn: string;
+  bodyHi: string;
+  bannerUrl: string;
+  videoUrl?: string;
+  showInNav: boolean;
+  isSystemPage: boolean;
+  status: CmsPublishStatus;
+  sortOrder: number;
+  seo: PageSeoSettings;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ThemePresetId =
+  | "obsidian-cyan"
+  | "midnight-violet"
+  | "emerald-studio"
+  | "amber-noir"
+  | "clean-slate"
+  | "custom";
+
+export interface ThemeConfig {
+  preset: ThemePresetId;
+  primaryColor: string;
+  secondaryColor: string;
+  backgroundColor: string;
+  surfaceColor: string;
+  textColor: string;
+  mutedColor: string;
+  displayFont: string;
+  bodyFont: string;
+  layoutWidth: "compact" | "standard" | "wide";
+  borderRadius: "sharp" | "rounded" | "pill";
+  cardStyle: "bordered" | "elevated" | "glass";
+  navbarStyle: "blur" | "solid" | "transparent";
+  spacingDensity?: "compact" | "comfortable" | "spacious";
+  borderStyle?: "subtle" | "crisp" | "glow" | "none";
+  animationStyle?: "smooth" | "snappy" | "minimal" | "none";
+  footerStyle?: "standard" | "minimal" | "centered";
+  updatedAt: string;
+}
+
+export interface MediaAssetRecord {
+  id: string;
+  filename: string;
+  url: string;
+  label: string;
+  altText: string;
+  tag:
+    | "brand"
+    | "banner"
+    | "section"
+    | "portfolio"
+    | "seo"
+    | "offers"
+    | "blog"
+    | "testimonials"
+    | "video"
+    | "general";
+  mediaKind?: "image" | "video";
+  folder?: string;
+  mimeType: string;
+  sizeBytes: number;
+  isProtected: boolean;
+  createdAt: string;
+}
+
+export type DiscountType = "PERCENTAGE" | "FIXED_INR";
+
+export interface OfferRecord {
+  id: string;
+  titleEn: string;
+  titleHi: string;
+  badgeEn: string;
+  badgeHi: string;
+  bannerTextEn: string;
+  bannerTextHi: string;
+  discountType: DiscountType;
+  discountValue: number;
+  appliesTo: "ALL" | "SERVICE" | "PLAN";
+  targetIds: string[];
+  startDate: string; // YYYY-MM-DD or ""
+  endDate: string; // YYYY-MM-DD or ""
+  showTopBanner: boolean;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CouponRecord {
+  id: string;
+  code: string;
+  descriptionEn: string;
+  descriptionHi: string;
+  discountType: DiscountType;
+  discountValue: number;
+  minOrderInr: number;
+  maxUses: number; // 0 = unlimited
+  usedCount: number;
+  expiresAt: string; // YYYY-MM-DD or ""
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TestimonialRecord {
+  id: string;
+  name: string;
+  role: string;
+  company: string;
+  rating: number; // 1..5
+  quoteEn: string;
+  quoteHi: string;
+  avatarUrl: string;
+  isFeatured: boolean;
+  isPublished: boolean;
+  sortOrder: number;
+  createdAt: string;
+}
+
+export interface BlogPostRecord {
+  id: string;
+  slug: string;
+  titleEn: string;
+  titleHi: string;
+  excerptEn: string;
+  excerptHi: string;
+  bodyEn: string;
+  bodyHi: string;
+  category: string;
+  coverImageUrl: string;
+  videoUrl: string;
+  authorName: string;
+  status: CmsPublishStatus;
+  publishedAt: string;
+  updatedAt: string;
+  seo: PageSeoSettings;
+}
+
+export interface NavMenuItem {
+  id: string;
+  labelEn: string;
+  labelHi: string;
+  targetType: "route" | "page" | "url";
+  target: string;
+  isVisible: boolean;
+  sortOrder: number;
+}
+
+export interface FooterConfig {
+  taglineEn: string;
+  taglineHi: string;
+  copyrightEn: string;
+  copyrightHi: string;
+  noteEn: string;
+  noteHi: string;
+  showSocials: boolean;
+  showLanguageToggle: boolean;
+  showDirections: boolean;
+}
+
+export interface ProcessStepItem {
+  num: string;
+  titleEn: string;
+  titleHi: string;
+  descEn: string;
+  descHi: string;
+}
+
+export interface StudioImagesConfig {
+  capabilityArchUrl: string;
+  founderWorkspaceUrl: string;
+}
+
+export interface TechStackRow {
+  areaEn: string;
+  areaHi: string;
+  tools: string;
+}
+
+export interface ContactFormLabels {
+  nameLabelEn: string;
+  nameLabelHi: string;
+  emailLabelEn: string;
+  emailLabelHi: string;
+  phoneLabelEn: string;
+  phoneLabelHi: string;
+  companyLabelEn: string;
+  companyLabelHi: string;
+  serviceLabelEn: string;
+  serviceLabelHi: string;
+  budgetLabelEn: string;
+  budgetLabelHi: string;
+  briefLabelEn: string;
+  briefLabelHi: string;
+  briefPlaceholderEn: string;
+  briefPlaceholderHi: string;
+  submitLabelEn: string;
+  submitLabelHi: string;
+  mapEyebrowEn: string;
+  mapEyebrowHi: string;
+  mapHeadingEn: string;
+  mapHeadingHi: string;
+}
+
+export interface PricingEstimatorRates {
+  siteBaseInr: number;
+  cmsBaseInr: number;
+  portalBaseInr: number;
+  includedPages: number;
+  extraPageInr: number;
+  bilingualAddonInr: number;
+  aiBotAddonInr: number;
+  billingAddonInr: number;
+}
+
+export interface CmsRevisionSnapshot {
+  sections: CmsSection[];
+  pages: CmsPage[];
+  theme: ThemeConfig;
+  navigation?: NavMenuItem[];
+  footer?: FooterConfig;
+  offers?: OfferRecord[];
+  coupons?: CouponRecord[];
+  testimonials?: TestimonialRecord[];
+  blogPosts?: BlogPostRecord[];
+  services?: ServiceItem[];
+  pricingPlans?: PricingPlan[];
+}
+
+export interface CmsRevision {
+  id: string;
+  label: string;
+  summary: string;
+  actorName: string;
+  createdAt: string;
+  snapshot?: CmsRevisionSnapshot;
+}
+
+export interface CmsDraftState {
+  sections: CmsSection[];
+  pages: CmsPage[];
+  theme: ThemeConfig;
+  navigation?: NavMenuItem[];
+  footer?: FooterConfig;
+  offers?: OfferRecord[];
+  coupons?: CouponRecord[];
+  testimonials?: TestimonialRecord[];
+  blogPosts?: BlogPostRecord[];
+  services?: ServiceItem[];
+  pricingPlans?: PricingPlan[];
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface CmsDraftStatus {
+  hasUnpublishedChanges: boolean;
+  draftUpdatedAt: string | null;
+  draftUpdatedBy: string | null;
+  publishedAt: string | null;
+}
+
+export interface ServerBackupInfo {
+  filename: string;
+  sizeBytes: number;
+  createdAt: string;
+}
+
 export interface PublicBootstrapPayload {
   settings: SiteSetting[];
   sections: CmsSection[];
+  pages?: CmsPage[];
+  theme?: ThemeConfig;
+  seoByPage?: Record<string, PageSeoSettings>;
+  cmsPublishedAt?: string;
   services: ServiceItem[];
   pricingPlans: PricingPlan[];
   portfolio: PortfolioItem[];
   chatbotKb: ChatbotKbItem[];
+  offers?: OfferRecord[];
+  testimonials?: TestimonialRecord[];
+  blogPosts?: BlogPostRecord[];
+  navigation?: NavMenuItem[];
+  footer?: FooterConfig;
   authStatus: {
     hasAdmin: boolean;
     envAdminConfigured: boolean;

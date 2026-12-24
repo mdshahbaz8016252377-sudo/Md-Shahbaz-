@@ -2,7 +2,9 @@ import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   Camera,
   Check,
+  ExternalLink,
   Instagram,
+  Linkedin,
   Mail,
   MapPin,
   MessageCircle,
@@ -57,6 +59,7 @@ export function AdminProfilePanel({
   const [phone, setPhone] = useState("");
   const [whatsappNumber, setWhatsappNumber] = useState("");
   const [instagramUrl, setInstagramUrl] = useState("");
+  const [linkedinUrl, setLinkedinUrl] = useState("");
   const [address, setAddress] = useState("");
   const [mapsLocation, setMapsLocation] = useState("");
   const [summaryEn, setSummaryEn] = useState("");
@@ -86,6 +89,14 @@ export function AdminProfilePanel({
         "social_instagram",
         "en",
         "https://www.instagram.com/shahbazcontentstudio?evlk=MWZsejE4ZDQ0aDUybg=="
+      )
+    );
+    setLinkedinUrl(
+      getSettingValue(
+        settings,
+        "social_linkedin",
+        "en",
+        "https://www.linkedin.com/in/mohammad-shahbaz-847184236/"
       )
     );
     setAddress(
@@ -194,6 +205,7 @@ export function AdminProfilePanel({
             phone,
             whatsappNumber,
             instagramUrl,
+            linkedinUrl,
             address,
             mapsLocation,
             summaryEn,
@@ -243,6 +255,7 @@ export function AdminProfilePanel({
           phone,
           whatsappNumber,
           instagramUrl,
+          linkedinUrl,
           address,
           mapsLocation,
           summaryEn,
@@ -285,6 +298,7 @@ export function AdminProfilePanel({
           phone,
           whatsappNumber,
           instagramUrl,
+          linkedinUrl,
           address,
           mapsLocation,
           summaryEn,
@@ -505,6 +519,25 @@ export function AdminProfilePanel({
                 </div>
               </div>
               <div className="flex items-start gap-2.5">
+                <Linkedin className="mt-0.5 h-4 w-4 shrink-0 text-[#70B5F9]" />
+                <div className="min-w-0">
+                  <p className="text-[#98A0B8]">LinkedIn</p>
+                  {linkedinUrl ? (
+                    <a
+                      href={linkedinUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[#70B5F9] hover:underline break-all inline-flex items-center gap-1 font-medium"
+                    >
+                      <span className="truncate">{linkedinUrl}</span>
+                      <ExternalLink className="h-3 w-3 shrink-0" />
+                    </a>
+                  ) : (
+                    <p className="text-[#F4F6FB]">—</p>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-start gap-2.5">
                 <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#00D4FF]" />
                 <div>
                   <p className="text-[#98A0B8]">Complete Address</p>
@@ -613,6 +646,15 @@ export function AdminProfilePanel({
                 value={instagramUrl}
                 onChange={(e) => setInstagramUrl(e.target.value)}
                 placeholder="https://www.instagram.com/..."
+                className="w-full rounded-lg border border-white/15 bg-[#05050A] px-3 py-2 text-xs text-[#F4F6FB] focus:border-[#00D4FF] focus:outline-none"
+              />
+            </label>
+            <label className="block space-y-1 text-xs sm:col-span-2">
+              <span className="text-[#98A0B8]">Official LinkedIn Profile URL</span>
+              <input
+                value={linkedinUrl}
+                onChange={(e) => setLinkedinUrl(e.target.value)}
+                placeholder="https://www.linkedin.com/in/mohammad-shahbaz-847184236/"
                 className="w-full rounded-lg border border-white/15 bg-[#05050A] px-3 py-2 text-xs text-[#F4F6FB] focus:border-[#00D4FF] focus:outline-none"
               />
             </label>
