@@ -143,6 +143,8 @@ export interface ProjectDeliverableFile {
   mimeType: string;
   sizeBytes: number;
   uploadedAt: string;
+  url?: string;
+  cloudinaryPublicId?: string;
 }
 
 export interface PortfolioItem {
@@ -407,6 +409,7 @@ export interface MediaAssetRecord {
   mimeType: string;
   sizeBytes: number;
   isProtected: boolean;
+  cloudinaryPublicId?: string;
   createdAt: string;
 }
 

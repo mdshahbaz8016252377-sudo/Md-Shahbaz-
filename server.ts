@@ -3,11 +3,13 @@ import express, { type Request, type Response, type NextFunction } from "express
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
+import { v2 as cloudinary } from "cloudinary";
 import dns from "node:dns/promises";
 import net from "node:net";
 import { z } from "zod";
 import { GoogleGenAI } from "@google/genai";
 import {
+  initDatabaseConnection,
   loadDb,
   saveDb,
   hashPassword,
@@ -111,7 +113,7 @@ function recalcInvoiceStatus(inv: InvoiceRecord, allPayments: PaymentRecord[]): 
 }
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 app.disable("x-powered-by");
 app.use(express.json({ limit: "18mb" }));
@@ -137,14 +139,67 @@ if (!fs.existsSync(BACKUPS_DIR)) {
 if (!fs.existsSync(PROJECT_FILES_DIR)) {
   fs.mkdirSync(PROJECT_FILES_DIR, { recursive: true });
 }
+
+const cloudinaryCloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
+const cloudinaryApiKey = process.env.CLOUDINARY_API_KEY?.trim();
+const cloudinaryApiSecret = process.env.CLOUDINARY_API_SECRET?.trim();
+
+if (cloudinaryCloudName && cloudinaryApiKey && cloudinaryApiSecret) {
+  cloudinary.config({
+    cloud_name: cloudinaryCloudName,
+    api_key: cloudinaryApiKey,
+    api_secret: cloudinaryApiSecret,
+    secure: true,
+  });
+  console.log("Cloudinary integration initialized successfully.");
+} else {
+  console.log("Cloudinary credentials not provided. Using local file storage fallback.");
+}
+
+async function uploadToCloudinaryOrLocal(
+  buf: Buffer,
+  folder: string,
+  filename: string,
+  localDir: string,
+  resourceType: "image" | "video" | "raw" | "auto" = "auto"
+): Promise<{ url: string; publicId?: string }> {
+  if (cloudinaryCloudName && cloudinaryApiKey && cloudinaryApiSecret) {
+    try {
+      const result = await new Promise<{ secure_url: string; public_id: string }>((resolve, reject) => {
+        const uploadStream = cloudinary.uploader.upload_stream(
+          {
+            folder: `shahbaz_tech_labs/${folder.toLowerCase().replace(/[^a-z0-9_-]/g, "_")}`,
+            resource_type: resourceType,
+            public_id: filename.replace(/\.[^.]+$/, ""),
+          },
+          (err, res) => {
+            if (err || !res) reject(err || new Error("Cloudinary stream upload failed"));
+            else resolve(res);
+          }
+        );
+        uploadStream.end(buf);
+      });
+      return { url: result.secure_url, publicId: result.public_id };
+    } catch (err) {
+      console.error("Cloudinary upload failed, falling back to local storage:", err);
+    }
+  }
+
+  // Local fallback
+  if (!fs.existsSync(localDir)) {
+    fs.mkdirSync(localDir, { recursive: true });
+  }
+  const targetPath = resolveSafeChildPath(localDir, filename);
+  if (!targetPath) throw new Error("Invalid destination filename.");
+  fs.writeFileSync(targetPath, buf);
+  const prefix = localDir === PUBLIC_UPLOADS_DIR ? "/uploads" : "/project-files";
+  return { url: `${prefix}/${filename}` };
+}
 app.use("/uploads", express.static(PUBLIC_UPLOADS_DIR));
 app.use("/uploads", (_req: Request, res: Response) => {
   res.status(404).json({ error: "Asset not found." });
 });
 app.use("/assets", express.static(PUBLIC_ASSETS_DIR));
-app.use("/assets", (_req: Request, res: Response) => {
-  res.status(404).json({ error: "Asset not found." });
-});
 
 // Phase 4 CMS Helpers (path containment, snapshots, media catalog, backups)
 const MAX_CMS_REVISIONS = 40;
@@ -1624,7 +1679,7 @@ app.post(
   "/api/admin/upload-image",
   requireAdmin,
   rateLimit("upload", 30, 60_000),
-  (req: AuthedRequest, res: Response) => {
+  async (req: AuthedRequest, res: Response) => {
     const parsed = uploadImageSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: "Provide a valid image file payload." });
@@ -1658,37 +1713,40 @@ app.post(
         .slice(0, 24) || "media";
     const filename = `${safePrefix}_${Date.now()}_${crypto.randomBytes(4).toString("hex")}.${ext}`;
 
-    if (!fs.existsSync(PUBLIC_UPLOADS_DIR)) {
-      fs.mkdirSync(PUBLIC_UPLOADS_DIR, { recursive: true });
-    }
-    const targetPath = resolveSafeChildPath(PUBLIC_UPLOADS_DIR, filename);
-    if (!targetPath) {
-      res.status(400).json({ error: "Invalid destination filename." });
-      return;
-    }
+    try {
+      const uploadResult = await uploadToCloudinaryOrLocal(
+        buf,
+        parsed.data.folder || "General",
+        filename,
+        PUBLIC_UPLOADS_DIR,
+        "image"
+      );
+      const url = uploadResult.url;
+      const db = loadDb();
+      const asset: MediaAssetRecord = {
+        id: makeId("med"),
+        filename,
+        url,
+        label: parsed.data.label || filename,
+        altText: parsed.data.altText || "",
+        tag: parsed.data.tag,
+        mediaKind: "image",
+        folder: parsed.data.folder || "General",
+        mimeType: ext === "jpg" ? "image/jpeg" : `image/${ext}`,
+        sizeBytes: buf.length,
+        isProtected: false,
+        createdAt: new Date().toISOString(),
+        cloudinaryPublicId: uploadResult.publicId,
+      };
+      db.mediaAssets.unshift(asset);
+      addAuditLog(db, req.authUser!.name, "UPLOAD_IMAGE", "MEDIA", filename, `Uploaded ${url}`);
+      saveDb(db);
 
-    fs.writeFileSync(targetPath, buf);
-    const url = `/uploads/${filename}`;
-    const db = loadDb();
-    const asset: MediaAssetRecord = {
-      id: makeId("med"),
-      filename,
-      url,
-      label: parsed.data.label || filename,
-      altText: parsed.data.altText || "",
-      tag: parsed.data.tag,
-      mediaKind: "image",
-      folder: parsed.data.folder || "General",
-      mimeType: ext === "jpg" ? "image/jpeg" : `image/${ext}`,
-      sizeBytes: buf.length,
-      isProtected: false,
-      createdAt: new Date().toISOString(),
-    };
-    db.mediaAssets.unshift(asset);
-    addAuditLog(db, req.authUser!.name, "UPLOAD_IMAGE", "MEDIA", filename, `Uploaded ${url}`);
-    saveDb(db);
-
-    res.status(201).json({ ok: true, url, asset });
+      res.status(201).json({ ok: true, url, asset });
+    } catch (err: any) {
+      console.error("Image upload error:", err);
+      res.status(500).json({ error: err?.message || "Failed to upload image." });
+    }
   }
 );
 
@@ -1697,7 +1755,7 @@ app.post(
   "/api/admin/upload-video",
   requireAdmin,
   rateLimit("upload_video", 15, 60_000),
-  (req: AuthedRequest, res: Response) => {
+  async (req: AuthedRequest, res: Response) => {
     const parsed = uploadVideoSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: "Provide a valid video payload (max 12 MB)." });
@@ -1726,35 +1784,40 @@ app.post(
         .replace(/[^a-z0-9_-]/g, "")
         .slice(0, 24) || "video";
     const filename = `${safePrefix}_${Date.now()}_${crypto.randomBytes(4).toString("hex")}.${ext}`;
-    if (!fs.existsSync(PUBLIC_UPLOADS_DIR)) {
-      fs.mkdirSync(PUBLIC_UPLOADS_DIR, { recursive: true });
+
+    try {
+      const uploadResult = await uploadToCloudinaryOrLocal(
+        buf,
+        parsed.data.folder || "Videos",
+        filename,
+        PUBLIC_UPLOADS_DIR,
+        "video"
+      );
+      const url = uploadResult.url;
+      const db = loadDb();
+      const asset: MediaAssetRecord = {
+        id: makeId("vid"),
+        filename,
+        url,
+        label: parsed.data.label || filename,
+        altText: parsed.data.altText || "",
+        tag: parsed.data.tag || "video",
+        mediaKind: "video",
+        folder: parsed.data.folder || "Videos",
+        mimeType: `video/${ext}`,
+        sizeBytes: buf.length,
+        isProtected: false,
+        createdAt: new Date().toISOString(),
+        cloudinaryPublicId: uploadResult.publicId,
+      };
+      db.mediaAssets.unshift(asset);
+      addAuditLog(db, req.authUser!.name, "UPLOAD_VIDEO", "MEDIA", filename, `Uploaded video ${url}`);
+      saveDb(db);
+      res.status(201).json({ ok: true, url, asset });
+    } catch (err: any) {
+      console.error("Video upload error:", err);
+      res.status(500).json({ error: err?.message || "Failed to upload video." });
     }
-    const targetPath = resolveSafeChildPath(PUBLIC_UPLOADS_DIR, filename);
-    if (!targetPath) {
-      res.status(400).json({ error: "Invalid destination filename." });
-      return;
-    }
-    fs.writeFileSync(targetPath, buf);
-    const url = `/uploads/${filename}`;
-    const db = loadDb();
-    const asset: MediaAssetRecord = {
-      id: makeId("vid"),
-      filename,
-      url,
-      label: parsed.data.label || filename,
-      altText: parsed.data.altText || "",
-      tag: parsed.data.tag || "video",
-      mediaKind: "video",
-      folder: parsed.data.folder || "Videos",
-      mimeType: `video/${ext}`,
-      sizeBytes: buf.length,
-      isProtected: false,
-      createdAt: new Date().toISOString(),
-    };
-    db.mediaAssets.unshift(asset);
-    addAuditLog(db, req.authUser!.name, "UPLOAD_VIDEO", "MEDIA", filename, `Uploaded video ${url}`);
-    saveDb(db);
-    res.status(201).json({ ok: true, url, asset });
   }
 );
 
@@ -1802,7 +1865,7 @@ app.post(
   "/api/admin/upload-project-file",
   requireAdmin,
   rateLimit("upload_project_file", 20, 60_000),
-  (req: AuthedRequest, res: Response) => {
+  async (req: AuthedRequest, res: Response) => {
     const parsed = uploadProjectFileSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: "Provide a valid file payload (max 12 MB)." });
@@ -1843,53 +1906,126 @@ app.post(
       .replace(/-+/g, "-")
       .slice(0, 36) || "project_file";
     const filename = `${stem}_${Date.now()}_${crypto.randomBytes(4).toString("hex")}.${ext}`;
-    if (!fs.existsSync(PROJECT_FILES_DIR)) {
-      fs.mkdirSync(PROJECT_FILES_DIR, { recursive: true });
+
+    try {
+      const uploadResult = await uploadToCloudinaryOrLocal(
+        buf,
+        "ProjectFiles",
+        filename,
+        PROJECT_FILES_DIR,
+        "raw"
+      );
+      const fileRecord = {
+        id: makeId("pfile"),
+        filename,
+        originalName: cleanOrig,
+        mimeType: validated.mimeType,
+        sizeBytes: buf.length,
+        uploadedAt: new Date().toISOString(),
+        url: uploadResult.url,
+        cloudinaryPublicId: uploadResult.publicId,
+      };
+      const db = loadDb();
+      addAuditLog(
+        db,
+        req.authUser!.name,
+        "UPLOAD_PROJECT_FILE",
+        "PORTFOLIO",
+        filename,
+        `Uploaded ${cleanOrig} (${buf.length} bytes)`
+      );
+      saveDb(db);
+      res.status(201).json({ ok: true, file: fileRecord });
+    } catch (err: any) {
+      console.error("Project file upload error:", err);
+      res.status(500).json({ error: err?.message || "Failed to upload project file." });
     }
-    const targetPath = resolveSafeChildPath(PROJECT_FILES_DIR, filename);
-    if (!targetPath) {
-      res.status(400).json({ error: "Invalid destination filename." });
-      return;
-    }
-    fs.writeFileSync(targetPath, buf);
-    const fileRecord = {
-      id: makeId("pfile"),
-      filename,
-      originalName: cleanOrig,
-      mimeType: validated.mimeType,
-      sizeBytes: buf.length,
-      uploadedAt: new Date().toISOString(),
-    };
-    const db = loadDb();
-    addAuditLog(
-      db,
-      req.authUser!.name,
-      "UPLOAD_PROJECT_FILE",
-      "PORTFOLIO",
-      filename,
-      `Uploaded ${cleanOrig} (${buf.length} bytes)`
-    );
-    saveDb(db);
-    res.status(201).json({ ok: true, file: fileRecord });
   }
 );
 
 app.get("/api/admin/project-files/:filename", requireAdmin, (req: AuthedRequest, res: Response) => {
-  const safePath = resolveSafeChildPath(PROJECT_FILES_DIR, req.params.filename);
-  if (!safePath || !fs.existsSync(safePath)) {
-    res.status(404).json({ error: "Project file not found." });
-    return;
-  }
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.download(safePath, path.basename(safePath));
-});
-
-app.delete("/api/admin/project-files/:filename", requireAdmin, (req: AuthedRequest, res: Response) => {
-  const safePath = resolveSafeChildPath(PROJECT_FILES_DIR, req.params.filename);
+  const filename = req.params.filename;
+  const safePath = resolveSafeChildPath(PROJECT_FILES_DIR, filename);
   if (!safePath) {
     res.status(400).json({ error: "Invalid project file name." });
     return;
   }
+
+  const db = loadDb();
+  let matchedFile: { url?: string; originalName?: string; cloudinaryPublicId?: string } | null = null;
+  for (const item of db.portfolio) {
+    if (Array.isArray(item.projectFiles)) {
+      const found = item.projectFiles.find((f) => f.filename === filename);
+      if (found) {
+        matchedFile = found;
+        break;
+      }
+    }
+  }
+
+  // If stored file record has a Cloudinary / remote HTTPS URL, redirect to it
+  if (matchedFile?.url && (matchedFile.url.startsWith("http://") || matchedFile.url.startsWith("https://"))) {
+    res.redirect(matchedFile.url);
+    return;
+  }
+
+  // Local disk fallback
+  if (fs.existsSync(safePath)) {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.download(safePath, matchedFile?.originalName || path.basename(safePath));
+    return;
+  }
+
+  // If Cloudinary is configured, check if publicId is known or construct standard raw path
+  const publicId = matchedFile?.cloudinaryPublicId || (cloudinaryCloudName ? `shahbaz_tech_labs/projectfiles/${filename.replace(/\.[^.]+$/, "")}` : null);
+  if (cloudinaryCloudName && publicId) {
+    const cloudUrl = cloudinary.url(publicId, {
+      resource_type: "raw",
+      secure: true,
+    });
+    res.redirect(cloudUrl);
+    return;
+  }
+
+  res.status(404).json({ error: "Project file not found." });
+});
+
+app.delete("/api/admin/project-files/:filename", requireAdmin, async (req: AuthedRequest, res: Response) => {
+  const filename = req.params.filename;
+  const safePath = resolveSafeChildPath(PROJECT_FILES_DIR, filename);
+  if (!safePath) {
+    res.status(400).json({ error: "Invalid project file name." });
+    return;
+  }
+
+  const db = loadDb();
+  let matchedFile: { cloudinaryPublicId?: string } | null = null;
+  let portfolioModified = false;
+
+  for (const item of db.portfolio) {
+    if (Array.isArray(item.projectFiles)) {
+      const found = item.projectFiles.find((f) => f.filename === filename);
+      if (found) {
+        matchedFile = found;
+        item.projectFiles = item.projectFiles.filter((f) => f.filename !== filename);
+        portfolioModified = true;
+      }
+    }
+  }
+
+  // Remove corresponding Cloudinary raw resource using its public ID
+  const publicId = matchedFile?.cloudinaryPublicId || (cloudinaryCloudName ? `shahbaz_tech_labs/projectfiles/${filename.replace(/\.[^.]+$/, "")}` : null);
+  if (cloudinaryCloudName && publicId) {
+    try {
+      await cloudinary.uploader.destroy(publicId, {
+        resource_type: "raw",
+      });
+    } catch (err) {
+      console.error("Cloudinary project file destroy failed:", err);
+    }
+  }
+
+  // Delete from local disk if it exists
   if (fs.existsSync(safePath)) {
     try {
       fs.unlinkSync(safePath);
@@ -1898,6 +2034,12 @@ app.delete("/api/admin/project-files/:filename", requireAdmin, (req: AuthedReque
       return;
     }
   }
+
+  if (portfolioModified) {
+    addAuditLog(db, req.authUser!.name, "DELETE_PROJECT_FILE", "PORTFOLIO", filename, `Deleted project file ${filename}`);
+    saveDb(db);
+  }
+
   res.json({ ok: true });
 });
 
@@ -1906,7 +2048,7 @@ app.put(
   "/api/admin/media/:id/replace",
   requireAdmin,
   rateLimit("replace_media", 20, 60_000),
-  (req: AuthedRequest, res: Response) => {
+  async (req: AuthedRequest, res: Response) => {
     const schema = z.object({
       dataUrl: z.string().min(32).max(17_000_000),
     });
@@ -1959,21 +2101,31 @@ app.put(
       res.status(400).json({ error: "File contents do not match the expected format." });
       return;
     }
-    const filePath = resolveSafeChildPath(PUBLIC_UPLOADS_DIR, target.filename);
-    if (!filePath) {
-      res.status(400).json({ error: "Invalid asset filename." });
-      return;
+
+    try {
+      const uploadResult = await uploadToCloudinaryOrLocal(
+        buf,
+        target.folder || (isVideo ? "Videos" : "General"),
+        target.filename,
+        PUBLIC_UPLOADS_DIR,
+        isVideo ? "video" : "image"
+      );
+
+      let stored = db.mediaAssets.find((m) => m.url === target.url);
+      if (!stored) {
+        stored = { ...target };
+        db.mediaAssets.unshift(stored);
+      }
+      stored.url = uploadResult.url;
+      stored.sizeBytes = buf.length;
+      stored.cloudinaryPublicId = uploadResult.publicId;
+      addAuditLog(db, req.authUser!.name, "REPLACE_MEDIA", "MEDIA", target.filename, `Replaced file ${target.url}`);
+      saveDb(db);
+      res.json({ ok: true, asset: stored });
+    } catch (err: any) {
+      console.error("Media replacement error:", err);
+      res.status(500).json({ error: err?.message || "Failed to replace media asset." });
     }
-    fs.writeFileSync(filePath, buf);
-    let stored = db.mediaAssets.find((m) => m.url === target.url);
-    if (!stored) {
-      stored = { ...target };
-      db.mediaAssets.unshift(stored);
-    }
-    stored.sizeBytes = buf.length;
-    addAuditLog(db, req.authUser!.name, "REPLACE_MEDIA", "MEDIA", target.filename, `Replaced file ${target.url}`);
-    saveDb(db);
-    res.json({ ok: true, asset: stored });
   }
 );
 
@@ -2016,7 +2168,7 @@ app.patch("/api/admin/media/:id", requireAdmin, (req: AuthedRequest, res: Respon
   res.json({ asset: stored });
 });
 
-app.delete("/api/admin/media/:id", requireAdmin, (req: AuthedRequest, res: Response) => {
+app.delete("/api/admin/media/:id", requireAdmin, async (req: AuthedRequest, res: Response) => {
   const db = loadDb();
   const library = listMediaLibrary(db);
   const target = library.find((m) => m.id === req.params.id);
@@ -2028,13 +2180,19 @@ app.delete("/api/admin/media/:id", requireAdmin, (req: AuthedRequest, res: Respo
     res.status(403).json({ error: "Protected brand assets cannot be deleted." });
     return;
   }
-  const filePath = resolveSafeChildPath(PUBLIC_UPLOADS_DIR, target.filename);
-  if (!filePath) {
-    res.status(400).json({ error: "Invalid asset filename." });
-    return;
-  }
-  if (fs.existsSync(filePath)) {
-    fs.unlinkSync(filePath);
+  if (target.cloudinaryPublicId) {
+    try {
+      await cloudinary.uploader.destroy(target.cloudinaryPublicId);
+    } catch (err) {
+      console.error("Cloudinary asset destroy failed:", err);
+    }
+  } else {
+    const filePath = resolveSafeChildPath(PUBLIC_UPLOADS_DIR, target.filename);
+    if (filePath && fs.existsSync(filePath)) {
+      try {
+        fs.unlinkSync(filePath);
+      } catch {}
+    }
   }
   db.mediaAssets = db.mediaAssets.filter((m) => m.url !== target.url);
   addAuditLog(db, req.authUser!.name, "DELETE_MEDIA", "MEDIA", target.filename, `Deleted uploaded file ${target.url}`);
@@ -5795,6 +5953,7 @@ app.post(
 // ---------- Vite Dev / Static Production Setup ----------
 
 async function startServer() {
+  await initDatabaseConnection();
   const isProd = process.env.NODE_ENV === "production";
 
   const srcImagesRoot = path.resolve(process.cwd(), "src/assets/images");
@@ -5822,11 +5981,12 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use("/src/assets/images", (_req: Request, res: Response) => {
-      res.status(404).json({ error: "Asset not found." });
-    });
     const distDir = path.resolve(process.cwd(), "dist");
     if (fs.existsSync(distDir)) {
+      const distAssetsDir = path.join(distDir, "assets");
+      if (fs.existsSync(distAssetsDir)) {
+        app.use("/assets", express.static(distAssetsDir));
+      }
       app.use(express.static(distDir));
       app.get("*", (_req: Request, res: Response) => {
         res.sendFile(path.join(distDir, "index.html"));

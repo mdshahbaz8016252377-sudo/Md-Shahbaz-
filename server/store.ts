@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import mongoose from "mongoose";
 import type {
   SiteSetting,
   CmsSection,
@@ -124,10 +125,196 @@ function createFreshDb(): DatabaseSchema {
   };
 }
 
+// Mongoose Master State Schema
+const MasterStateSchema = new mongoose.Schema({
+  id: { type: String, required: true, unique: true, default: "master_state" },
+  data: { type: mongoose.Schema.Types.Mixed, required: true },
+  updatedAt: { type: String, required: true }
+});
+
+const MasterStateModel = mongoose.models.MasterState || mongoose.model("MasterState", MasterStateSchema);
+
 let cachedDb: DatabaseSchema | null = null;
+let mongoConnected = false;
+
+// Serialized write queue to prevent concurrent race conditions / lost updates
+let writeQueue: Promise<void> = Promise.resolve();
+
+export async function initDatabaseConnection(): Promise<void> {
+  const mongoUri = process.env.MONGODB_URI?.trim();
+  const isProduction = process.env.NODE_ENV === "production" || process.env.RENDER;
+
+  if (!mongoUri) {
+    if (isProduction) {
+      const errMsg = "CRITICAL ERROR: MONGODB_URI environment variable is required in production.";
+      console.error(errMsg);
+      throw new Error(errMsg);
+    }
+    console.log("Development mode: No MONGODB_URI provided. Falling back to local JSON storage (data/db.json).");
+    return;
+  }
+
+  try {
+    console.log("Connecting to MongoDB Atlas...");
+    await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 12000 });
+    mongoConnected = true;
+    console.log("Successfully connected to MongoDB Atlas.");
+
+    // Load initial state from MongoDB
+    const doc = await MasterStateModel.findOne({ id: "master_state" });
+    if (doc && doc.data) {
+      cachedDb = reconcileAndRepairDb(doc.data as Partial<DatabaseSchema>);
+      console.log("Loaded existing database state from MongoDB Atlas.");
+    } else {
+      const initial = createFreshDb();
+      cachedDb = reconcileAndRepairDb(initial);
+      await MasterStateModel.findOneAndUpdate(
+        { id: "master_state" },
+        { id: "master_state", data: cachedDb, updatedAt: new Date().toISOString() },
+        { upsert: true, new: true }
+      );
+      console.log("Initialized fresh database state in MongoDB Atlas.");
+    }
+  } catch (err) {
+    console.error("Failed to connect to MongoDB Atlas:", err);
+    if (isProduction) {
+      throw new Error(`Failed to connect to MongoDB Atlas in production: ${err instanceof Error ? err.message : String(err)}`);
+    } else {
+      console.log("Falling back to local JSON storage due to MongoDB connection error.");
+    }
+  }
+}
+
+// Graceful shutdown handling for MongoDB
+async function gracefulShutdown(signal: string) {
+  console.log(`Received ${signal}. Closing MongoDB connection gracefully...`);
+  try {
+    if (mongoose.connection.readyState === 1) {
+      await mongoose.connection.close();
+      console.log("MongoDB connection closed successfully.");
+    }
+  } catch (err) {
+    console.error("Error during MongoDB graceful shutdown:", err);
+  }
+  process.exit(0);
+}
+
+process.once("SIGINT", () => void gracefulShutdown("SIGINT"));
+process.once("SIGTERM", () => void gracefulShutdown("SIGTERM"));
+
+function reconcileAndRepairDb(parsed: Partial<DatabaseSchema>): DatabaseSchema {
+  const fresh = createFreshDb();
+  const parsedSettings =
+    Array.isArray(parsed.settings) && parsed.settings.length > 0
+      ? parsed.settings
+      : fresh.settings;
+  const existingSettingKeys = new Set(parsedSettings.map((s) => s.key));
+  const mergedSettings = [
+    ...parsedSettings,
+    ...fresh.settings.filter((s) => !existingSettingKeys.has(s.key)),
+  ];
+
+  const rawPortfolio = Array.isArray(parsed.portfolio) ? parsed.portfolio : fresh.portfolio;
+  const canonicalDemos = new Map(
+    createConceptDemoPortfolioItems().map((d) => [d.demoKey || d.id, d])
+  );
+  const reconciledPortfolio = rawPortfolio.map((item) => {
+    if (!item.demoKey || !item.isConceptDemo) return item;
+    const canonical = canonicalDemos.get(item.demoKey);
+    if (!canonical) return item;
+    const localThumb = typeof item.thumbnailUrl === "string" ? item.thumbnailUrl : "";
+    const fixedThumb = !localThumb ? canonical.thumbnailUrl : localThumb;
+    const rawShots = Array.isArray(item.screenshots) ? item.screenshots : [];
+    const fixedShots: string[] = rawShots
+      .map((shot) => (typeof shot === "string" ? shot : ""))
+      .filter((s) => Boolean(s));
+    return {
+      ...item,
+      thumbnailUrl: fixedThumb,
+      screenshots: fixedShots.length > 0 ? fixedShots : canonical.screenshots,
+    };
+  });
+
+  // Ensure all 32 concept demos are present without duplication
+  const existingDemoKeys = new Set(
+    reconciledPortfolio.filter((p) => p.demoKey).map((p) => `${p.demoType}:${p.demoKey}`)
+  );
+  const defaults = createConceptDemoPortfolioItems();
+  for (const demo of defaults) {
+    const keySig = `${demo.demoType}:${demo.demoKey}`;
+    if (!existingDemoKeys.has(keySig)) {
+      reconciledPortfolio.push({ ...demo, sortOrder: reconciledPortfolio.length + 1 });
+      existingDemoKeys.add(keySig);
+    }
+  }
+
+  const parsedPages =
+    Array.isArray(parsed.pages) && parsed.pages.length > 0 ? parsed.pages : fresh.pages;
+  const existingPageSlugs = new Set(parsedPages.map((p) => p.slug));
+  const mergedPages = [
+    ...parsedPages,
+    ...fresh.pages.filter((p) => !existingPageSlugs.has(p.slug)),
+  ];
+
+  const mergedTheme: ThemeConfig =
+    parsed.theme && typeof parsed.theme === "object"
+      ? { ...fresh.theme, ...parsed.theme }
+      : fresh.theme;
+
+  return {
+    users: Array.isArray(parsed.users) ? parsed.users : [],
+    passwordResetTokens: Array.isArray(parsed.passwordResetTokens)
+      ? parsed.passwordResetTokens
+      : [],
+    settings: mergedSettings,
+    sections: Array.isArray(parsed.sections) && parsed.sections.length > 0 ? parsed.sections : fresh.sections,
+    pages: mergedPages,
+    theme: mergedTheme,
+    mediaAssets: Array.isArray(parsed.mediaAssets) ? parsed.mediaAssets : [],
+    cmsRevisions: Array.isArray(parsed.cmsRevisions) ? parsed.cmsRevisions : [],
+    cmsRedoStack: Array.isArray(parsed.cmsRedoStack) ? parsed.cmsRedoStack : [],
+    cmsDraft: parsed.cmsDraft && typeof parsed.cmsDraft === "object" ? parsed.cmsDraft : null,
+    cmsPublishedAt:
+      typeof parsed.cmsPublishedAt === "string" && parsed.cmsPublishedAt
+        ? parsed.cmsPublishedAt
+        : fresh.cmsPublishedAt,
+    navigation:
+      Array.isArray(parsed.navigation) && parsed.navigation.length > 0
+        ? parsed.navigation
+        : fresh.navigation,
+    footer:
+      parsed.footer && typeof parsed.footer === "object"
+        ? { ...fresh.footer, ...parsed.footer }
+        : fresh.footer,
+    offers: Array.isArray(parsed.offers) ? parsed.offers : [],
+    coupons: Array.isArray(parsed.coupons) ? parsed.coupons : [],
+    testimonials: Array.isArray(parsed.testimonials) ? parsed.testimonials : [],
+    blogPosts: Array.isArray(parsed.blogPosts) ? parsed.blogPosts : [],
+    services: Array.isArray(parsed.services) ? parsed.services : fresh.services,
+    pricingPlans: Array.isArray(parsed.pricingPlans) ? parsed.pricingPlans : fresh.pricingPlans,
+    portfolio: reconciledPortfolio,
+    enquiries: Array.isArray(parsed.enquiries) ? parsed.enquiries : [],
+    projects: Array.isArray(parsed.projects) ? parsed.projects : [],
+    invoices: Array.isArray(parsed.invoices) ? parsed.invoices : [],
+    payments: Array.isArray(parsed.payments) ? parsed.payments : [],
+    notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+    chatbotKb: Array.isArray(parsed.chatbotKb) ? parsed.chatbotKb : fresh.chatbotKb,
+    auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
+    invoiceSeq: typeof parsed.invoiceSeq === "number" ? parsed.invoiceSeq : 1,
+  };
+}
 
 export function loadDb(): DatabaseSchema {
   if (cachedDb) return cachedDb;
+  const isProduction = process.env.NODE_ENV === "production" || process.env.RENDER;
+  if (mongoConnected) {
+    const initial = createFreshDb();
+    cachedDb = reconcileAndRepairDb(initial);
+    return cachedDb;
+  }
+  if (isProduction && !mongoConnected) {
+    throw new Error("CRITICAL: MongoDB is not connected in production.");
+  }
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
@@ -140,113 +327,8 @@ export function loadDb(): DatabaseSchema {
   try {
     const raw = fs.readFileSync(DB_FILE, "utf8");
     const parsed = JSON.parse(raw) as Partial<DatabaseSchema>;
-    const fresh = createFreshDb();
-    const parsedSettings =
-      Array.isArray(parsed.settings) && parsed.settings.length > 0
-        ? parsed.settings
-        : fresh.settings;
-    const existingSettingKeys = new Set(parsedSettings.map((s) => s.key));
-    const mergedSettings = [
-      ...parsedSettings,
-      ...fresh.settings.filter((s) => !existingSettingKeys.has(s.key)),
-    ];
-    const rawPortfolio = Array.isArray(parsed.portfolio) ? parsed.portfolio : fresh.portfolio;
-    const canonicalDemos = new Map(
-      createConceptDemoPortfolioItems().map((d) => [d.demoKey || d.id, d])
-    );
-    let portfolioRepaired = false;
-    const reconciledPortfolio = rawPortfolio.map((item) => {
-      if (!item.demoKey || !item.isConceptDemo) return item;
-      const canonical = canonicalDemos.get(item.demoKey);
-      if (!canonical) return item;
-      const localThumb = typeof item.thumbnailUrl === "string" ? item.thumbnailUrl : "";
-      const isMissingLocalThumb =
-        localThumb.startsWith("/src/assets/images/") &&
-        !fs.existsSync(path.resolve(process.cwd(), localThumb.replace(/^\/+/, "")));
-      const fixedThumb = !localThumb || isMissingLocalThumb ? canonical.thumbnailUrl : localThumb;
-      const rawShots = Array.isArray(item.screenshots) ? item.screenshots : [];
-      const fixedShots: string[] = rawShots
-        .map((shot) => {
-          if (
-            typeof shot === "string" &&
-            shot.startsWith("/src/assets/images/") &&
-            !fs.existsSync(path.resolve(process.cwd(), shot.replace(/^\/+/, "")))
-          ) {
-            portfolioRepaired = true;
-            return canonical.thumbnailUrl || "";
-          }
-          return typeof shot === "string" ? shot : "";
-        })
-        .filter((s) => Boolean(s));
-      if (fixedThumb !== localThumb) {
-        portfolioRepaired = true;
-      }
-      return {
-        ...item,
-        thumbnailUrl: fixedThumb,
-        screenshots: fixedShots.length > 0 ? fixedShots : canonical.screenshots,
-      };
-    });
-
-    const parsedPages =
-      Array.isArray(parsed.pages) && parsed.pages.length > 0 ? parsed.pages : fresh.pages;
-    const existingPageSlugs = new Set(parsedPages.map((p) => p.slug));
-    const mergedPages = [
-      ...parsedPages,
-      ...fresh.pages.filter((p) => !existingPageSlugs.has(p.slug)),
-    ];
-
-    const mergedTheme: ThemeConfig =
-      parsed.theme && typeof parsed.theme === "object"
-        ? { ...fresh.theme, ...parsed.theme }
-        : fresh.theme;
-
-    const nextDb: DatabaseSchema = {
-      users: Array.isArray(parsed.users) ? parsed.users : [],
-      passwordResetTokens: Array.isArray(parsed.passwordResetTokens)
-        ? parsed.passwordResetTokens
-        : [],
-      settings: mergedSettings,
-      sections: Array.isArray(parsed.sections) && parsed.sections.length > 0 ? parsed.sections : fresh.sections,
-      pages: mergedPages,
-      theme: mergedTheme,
-      mediaAssets: Array.isArray(parsed.mediaAssets) ? parsed.mediaAssets : [],
-      cmsRevisions: Array.isArray(parsed.cmsRevisions) ? parsed.cmsRevisions : [],
-      cmsRedoStack: Array.isArray(parsed.cmsRedoStack) ? parsed.cmsRedoStack : [],
-      cmsDraft: parsed.cmsDraft && typeof parsed.cmsDraft === "object" ? parsed.cmsDraft : null,
-      cmsPublishedAt:
-        typeof parsed.cmsPublishedAt === "string" && parsed.cmsPublishedAt
-          ? parsed.cmsPublishedAt
-          : fresh.cmsPublishedAt,
-      navigation:
-        Array.isArray(parsed.navigation) && parsed.navigation.length > 0
-          ? parsed.navigation
-          : fresh.navigation,
-      footer:
-        parsed.footer && typeof parsed.footer === "object"
-          ? { ...fresh.footer, ...parsed.footer }
-          : fresh.footer,
-      offers: Array.isArray(parsed.offers) ? parsed.offers : [],
-      coupons: Array.isArray(parsed.coupons) ? parsed.coupons : [],
-      testimonials: Array.isArray(parsed.testimonials) ? parsed.testimonials : [],
-      blogPosts: Array.isArray(parsed.blogPosts) ? parsed.blogPosts : [],
-      services: Array.isArray(parsed.services) ? parsed.services : fresh.services,
-      pricingPlans: Array.isArray(parsed.pricingPlans) ? parsed.pricingPlans : fresh.pricingPlans,
-      portfolio: reconciledPortfolio,
-      enquiries: Array.isArray(parsed.enquiries) ? parsed.enquiries : [],
-      projects: Array.isArray(parsed.projects) ? parsed.projects : [],
-      invoices: Array.isArray(parsed.invoices) ? parsed.invoices : [],
-      payments: Array.isArray(parsed.payments) ? parsed.payments : [],
-      notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
-      chatbotKb: Array.isArray(parsed.chatbotKb) ? parsed.chatbotKb : fresh.chatbotKb,
-      auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
-      invoiceSeq: typeof parsed.invoiceSeq === "number" ? parsed.invoiceSeq : 1,
-    };
-    cachedDb = nextDb;
-    if (portfolioRepaired) {
-      saveDb(nextDb);
-    }
-    return nextDb;
+    cachedDb = reconcileAndRepairDb(parsed);
+    return cachedDb;
   } catch {
     const fallback = createFreshDb();
     saveDb(fallback);
@@ -256,16 +338,40 @@ export function loadDb(): DatabaseSchema {
 }
 
 export function saveDb(db: DatabaseSchema): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  const tmpFile = `${DB_FILE}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), "utf8");
-  fs.renameSync(tmpFile, DB_FILE);
   cachedDb = db;
+  const isProduction = process.env.NODE_ENV === "production" || process.env.RENDER;
+
+  if (mongoConnected) {
+    // Serialize writes through queue to prevent race conditions / lost updates
+    writeQueue = writeQueue.then(async () => {
+      await MasterStateModel.findOneAndUpdate(
+        { id: "master_state" },
+        { id: "master_state", data: db, updatedAt: new Date().toISOString() },
+        { upsert: true, new: true }
+      );
+    }).catch((err) => {
+      console.error("CRITICAL ERROR: MongoDB write operation failed:", err);
+      if (isProduction) {
+        // In production, log and propagate/alert visible failure
+        throw err;
+      }
+    });
+  } else if (isProduction) {
+    throw new Error("CRITICAL: Attempted database save in production without MongoDB connection.");
+  }
+
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const tmpFile = `${DB_FILE}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), "utf8");
+    fs.renameSync(tmpFile, DB_FILE);
+  } catch {
+    // ignore local write errors if read-only filesystem
+  }
 }
 
-// Password hashing via Node's built-in scrypt (zero external dependency).
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString("hex");
   const derived = crypto.scryptSync(password, salt, 64).toString("hex");
@@ -294,8 +400,7 @@ export function safeEqualStrings(a: string, b: string): boolean {
   return aBuf.length === bBuf.length && crypto.timingSafeEqual(aPadded, bPadded);
 }
 
-// Reset token generation & SHA-256 hashing (raw token never stored on server).
-export const RESET_TOKEN_TTL_MS = 1000 * 60 * 30; // 30 minutes
+export const RESET_TOKEN_TTL_MS = 1000 * 60 * 30;
 
 export function generateResetToken(): { rawToken: string; tokenHash: string; expiresAt: string } {
   const rawToken = crypto.randomBytes(24).toString("base64url");
@@ -308,14 +413,13 @@ export function hashToken(token: string): string {
   return crypto.createHash("sha256").update(token).digest("hex");
 }
 
-// In-memory session store keyed by SHA-256 hash of bearer token.
 interface SessionRecord {
   userId: string;
   role: UserRole;
   expiresAt: number;
 }
 
-const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
+const SESSION_TTL_MS = 1000 * 60 * 60 * 12;
 const sessions = new Map<string, SessionRecord>();
 
 export function createSession(userId: string, role: UserRole): string {
@@ -377,7 +481,6 @@ export function cleanupExpiredSessions(): void {
   }
 }
 
-// Per-email + IP failed login lockout tracker (5 failures within 15 min -> 15 min lock).
 interface LockoutEntry {
   attempts: number[];
   lockedUntil: number;
@@ -421,7 +524,6 @@ export function clearFailedLogins(email: string, ip: string): void {
   failedLogins.delete(lockoutKey(email, ip));
 }
 
-// Periodic cleanup of expired sessions & stale lockout entries.
 const cleanupTimer = setInterval(() => {
   cleanupExpiredSessions();
   const now = Date.now();
