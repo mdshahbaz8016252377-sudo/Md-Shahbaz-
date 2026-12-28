@@ -154,12 +154,42 @@ export async function initDatabaseConnection(): Promise<void> {
     return;
   }
 
-  try {
-    console.log("Connecting to MongoDB Atlas...");
-    await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 12000 });
-    mongoConnected = true;
-    console.log("Successfully connected to MongoDB Atlas.");
+  const maxRetries = 3;
+  let lastError: unknown = null;
 
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      console.log(`Connecting to MongoDB Atlas (attempt ${attempt}/${maxRetries})...`);
+      await mongoose.connect(mongoUri, {
+        serverSelectionTimeoutMS: 15000,
+        connectTimeoutMS: 15000,
+        socketTimeoutMS: 45000,
+      });
+      mongoConnected = true;
+      console.log("Successfully connected to MongoDB Atlas.");
+      break;
+    } catch (err) {
+      lastError = err;
+      console.error(`MongoDB connection attempt ${attempt} failed:`, err instanceof Error ? err.message : err);
+      if (attempt < maxRetries) {
+        console.log(`Retrying MongoDB connection in ${attempt * 2}s...`);
+        await new Promise((resolve) => setTimeout(resolve, attempt * 2000));
+      }
+    }
+  }
+
+  if (!mongoConnected) {
+    if (isProduction) {
+      const hint = "SECURITY TIP: In your Render Dashboard, go to your Web Service -> Connect -> Outbound tab. Copy Render's regional CIDR IP ranges (e.g., 216.24.57.0/24) and add them to MongoDB Atlas -> Network Access instead of 0.0.0.0/0.";
+      console.error(hint);
+      throw new Error(`Failed to connect to MongoDB Atlas in production after ${maxRetries} attempts. ${hint} Original error: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
+    } else {
+      console.log("Falling back to local JSON storage due to MongoDB connection error.");
+      return;
+    }
+  }
+
+  try {
     // Load initial state from MongoDB
     const doc = await MasterStateModel.findOne({ id: "master_state" });
     if (doc && doc.data) {
@@ -176,11 +206,9 @@ export async function initDatabaseConnection(): Promise<void> {
       console.log("Initialized fresh database state in MongoDB Atlas.");
     }
   } catch (err) {
-    console.error("Failed to connect to MongoDB Atlas:", err);
+    console.error("Failed to query/initialize database state in MongoDB Atlas:", err);
     if (isProduction) {
-      throw new Error(`Failed to connect to MongoDB Atlas in production: ${err instanceof Error ? err.message : String(err)}`);
-    } else {
-      console.log("Falling back to local JSON storage due to MongoDB connection error.");
+      throw err;
     }
   }
 }
