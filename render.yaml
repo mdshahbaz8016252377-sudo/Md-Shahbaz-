@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: shahbaz-tech-labs
+    runtime: node
+    plan: free
+    branch: main
+    buildCommand: npm install && npm run build
+    startCommand: npm run start
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
