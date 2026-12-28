@@ -10,6 +10,7 @@ import { z } from "zod";
 import { GoogleGenAI } from "@google/genai";
 import {
   initDatabaseConnection,
+  isMongoConnected,
   loadDb,
   saveDb,
   hashPassword,
@@ -649,11 +650,14 @@ function getEnvAdminPasscode(): string {
 
 app.get("/api/health", (_req: Request, res: Response) => {
   const db = loadDb();
+  const mongoOk = isMongoConnected();
   res.json({
     status: "ok",
     app: "SHAHBAZ TECH LABS",
-    database: "connected (local json store)",
+    database: mongoOk ? "connected (MongoDB Atlas)" : "reconnecting (resilient cache active)",
+    mongoConnected: mongoOk,
     sectionsCount: db.sections.length,
+    portfolioDemosCount: db.portfolio.length,
     aiConfigured: Boolean(getGeminiClient()),
     timestamp: new Date().toISOString(),
   });
@@ -5953,7 +5957,11 @@ app.post(
 // ---------- Vite Dev / Static Production Setup ----------
 
 async function startServer() {
-  await initDatabaseConnection();
+  try {
+    await initDatabaseConnection();
+  } catch (err) {
+    console.error("Non-fatal database initialization warning during boot:", err);
+  }
   const isProd = process.env.NODE_ENV === "production";
 
   const srcImagesRoot = path.resolve(process.cwd(), "src/assets/images");

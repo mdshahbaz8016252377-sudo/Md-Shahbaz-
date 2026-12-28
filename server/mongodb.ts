@@ -1,25 +1,27 @@
 import { MongoClient, Db } from "mongodb";
 
-const uri = process.env.MONGODB_URI;
-
-if (!uri) {
-  throw new Error("MONGODB_URI is missing");
-}
-
-const client = new MongoClient(uri);
-
+let client: MongoClient | null = null;
 let db: Db | null = null;
 
-export async function connectMongo(): Promise<Db> {
+export async function connectMongo(): Promise<Db | null> {
   if (db) return db;
 
-  await client.connect();
+  const uri = process.env.MONGODB_URI;
+  if (!uri) {
+    console.warn("MONGODB_URI is not set; skipping direct MongoClient connection.");
+    return null;
+  }
 
-  db = client.db(
-    process.env.MONGODB_DB_NAME || "shahbaz_tech_labs"
-  );
-
-  console.log("MongoDB connected successfully");
-
-  return db;
+  try {
+    if (!client) {
+      client = new MongoClient(uri, { family: 4, serverSelectionTimeoutMS: 15000 });
+    }
+    await client.connect();
+    db = client.db(process.env.MONGODB_DB_NAME || "shahbaz_tech_labs");
+    console.log("MongoDB connected successfully");
+    return db;
+  } catch (err) {
+    console.error("MongoDB connection error:", err);
+    return null;
+  }
 }
