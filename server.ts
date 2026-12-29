@@ -5957,11 +5957,9 @@ app.post(
 // ---------- Vite Dev / Static Production Setup ----------
 
 async function startServer() {
-  try {
-    await initDatabaseConnection();
-  } catch (err) {
-    console.error("Non-fatal database initialization warning during boot:", err);
-  }
+  // Initialize resilient local/in-memory cache immediately so requests never block
+  loadDb();
+
   const isProd = process.env.NODE_ENV === "production";
 
   // Ensure unmatched /api/* routes return JSON 404 instead of SPA index.html
@@ -6008,7 +6006,11 @@ async function startServer() {
   }
 
   app.listen(PORT, "0.0.0.0", () => {
-    console.log(`SHAHBAZ TECH LABS server running on http://localhost:${PORT}`);
+    console.log(`SHAHBAZ TECH LABS server running on http://0.0.0.0:${PORT}`);
+    // Connect to MongoDB Atlas asynchronously in the background without blocking port binding
+    void initDatabaseConnection().catch((err) => {
+      console.error("Background MongoDB initialization warning:", err instanceof Error ? err.message : err);
+    });
   });
 }
 

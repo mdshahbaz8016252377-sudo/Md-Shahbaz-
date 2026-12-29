@@ -4,11 +4,19 @@ import path from "path";
 import dns from "node:dns";
 import mongoose from "mongoose";
 
-// Resolve MongoDB SRV records via reliable public DNS resolvers on cloud hosts
-try {
-  dns.setServers(["8.8.8.8", "8.8.4.4", "1.1.1.1"]);
-} catch {
-  // Ignore if custom resolvers disallowed
+let publicDnsApplied = false;
+function applyPublicDnsFallbackIfSrvError(err: unknown) {
+  if (publicDnsApplied) return;
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/querySrv|EREFUSED|ENOTFOUND|ETIMEOUT|SERVFAIL/i.test(msg)) {
+    try {
+      dns.setServers(["8.8.8.8", "8.8.4.4", "1.1.1.1"]);
+      publicDnsApplied = true;
+      console.log("Applied public DNS fallback (8.8.8.8 / 1.1.1.1) for MongoDB SRV resolution.");
+    } catch {
+      // Ignore if custom resolvers disallowed
+    }
+  }
 }
 import type {
   SiteSetting,
@@ -144,16 +152,64 @@ const MasterStateModel = mongoose.models.MasterState || mongoose.model("MasterSt
 
 let cachedDb: DatabaseSchema | null = null;
 let mongoConnected = false;
+let isConnectingMongo = false;
+let isShuttingDown = false;
+let listenersAttached = false;
 
 // Serialized write queue to prevent concurrent race conditions / lost updates
 let writeQueue: Promise<void> = Promise.resolve();
 
 let reconnectTimer: NodeJS.Timeout | null = null;
 
+async function syncStateFromMongoAtlas(): Promise<void> {
+  try {
+    const doc = await MasterStateModel.findOne({ id: "master_state" }).maxTimeMS(10000);
+    if (doc && doc.data) {
+      cachedDb = reconcileAndRepairDb(doc.data as Partial<DatabaseSchema>);
+      console.log("Loaded existing database state from MongoDB Atlas.");
+    } else {
+      const initial = cachedDb ? reconcileAndRepairDb(cachedDb) : reconcileAndRepairDb(createFreshDb());
+      cachedDb = initial;
+      await MasterStateModel.findOneAndUpdate(
+        { id: "master_state" },
+        { id: "master_state", data: cachedDb, updatedAt: new Date().toISOString() },
+        { upsert: true, new: true }
+      ).maxTimeMS(10000);
+      console.log("Initialized fresh database state in MongoDB Atlas.");
+    }
+  } catch (err) {
+    console.error("Failed to sync initial state from MongoDB Atlas:", err instanceof Error ? err.message : err);
+  }
+}
+
+function attachMongoLifecycleListeners(mongoUri: string) {
+  if (listenersAttached) return;
+  listenersAttached = true;
+
+  mongoose.connection.on("connected", () => {
+    mongoConnected = true;
+  });
+
+  mongoose.connection.on("disconnected", () => {
+    mongoConnected = false;
+    if (!isShuttingDown) {
+      console.warn("MongoDB Atlas disconnected. Scheduling background reconnect...");
+      startBackgroundMongoReconnect(mongoUri);
+    }
+  });
+}
+
 function startBackgroundMongoReconnect(mongoUri: string) {
-  if (reconnectTimer) return;
+  if (reconnectTimer || isShuttingDown) return;
   reconnectTimer = setInterval(async () => {
-    if (mongoConnected || mongoose.connection.readyState === 1) {
+    if (isShuttingDown) {
+      if (reconnectTimer) {
+        clearInterval(reconnectTimer);
+        reconnectTimer = null;
+      }
+      return;
+    }
+    if (mongoose.connection.readyState === 1) {
       mongoConnected = true;
       if (reconnectTimer) {
         clearInterval(reconnectTimer);
@@ -161,11 +217,13 @@ function startBackgroundMongoReconnect(mongoUri: string) {
       }
       return;
     }
+    if (isConnectingMongo) return;
+    isConnectingMongo = true;
     try {
       console.log("Background reconnect: attempting MongoDB Atlas connection...");
       await mongoose.connect(mongoUri, {
-        serverSelectionTimeoutMS: 12000,
-        connectTimeoutMS: 12000,
+        serverSelectionTimeoutMS: 10000,
+        connectTimeoutMS: 10000,
         socketTimeoutMS: 45000,
         family: 4,
         maxPoolSize: 10,
@@ -173,17 +231,16 @@ function startBackgroundMongoReconnect(mongoUri: string) {
       });
       mongoConnected = true;
       console.log("MongoDB Atlas background reconnection succeeded!");
-      const doc = await MasterStateModel.findOne({ id: "master_state" });
-      if (doc && doc.data) {
-        cachedDb = reconcileAndRepairDb(doc.data as Partial<DatabaseSchema>);
-        console.log("Synchronized state from MongoDB Atlas.");
-      }
+      await syncStateFromMongoAtlas();
       if (reconnectTimer) {
         clearInterval(reconnectTimer);
         reconnectTimer = null;
       }
-    } catch {
-      // Retries every 15s in background
+    } catch (err) {
+      applyPublicDnsFallbackIfSrvError(err);
+      console.warn("Background MongoDB reconnect failed:", err instanceof Error ? err.message : err);
+    } finally {
+      isConnectingMongo = false;
     }
   }, 15000);
 }
@@ -196,76 +253,66 @@ export async function initDatabaseConnection(): Promise<void> {
   const mongoUri = process.env.MONGODB_URI?.trim();
   const isProduction = process.env.NODE_ENV === "production" || process.env.RENDER;
 
+  // Ensure in-memory/local cache is initialized immediately
+  loadDb();
+
   if (!mongoUri) {
     if (isProduction) {
       console.warn("WARNING: MONGODB_URI environment variable is missing in production. Running in local cache mode.");
     } else {
       console.log("Development mode: No MONGODB_URI provided. Falling back to local JSON storage (data/db.json).");
     }
-    loadDb();
     return;
   }
 
-  const maxRetries = 3;
-  let lastError: unknown = null;
+  attachMongoLifecycleListeners(mongoUri);
 
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    try {
-      console.log(`Connecting to MongoDB Atlas (attempt ${attempt}/${maxRetries})...`);
-      await mongoose.connect(mongoUri, {
-        serverSelectionTimeoutMS: 15000,
-        connectTimeoutMS: 15000,
-        socketTimeoutMS: 45000,
-        family: 4,
-        maxPoolSize: 10,
-        retryWrites: true,
-      });
-      mongoConnected = true;
-      console.log("Successfully connected to MongoDB Atlas.");
-      break;
-    } catch (err) {
-      lastError = err;
-      console.error(`MongoDB connection attempt ${attempt} failed:`, err instanceof Error ? err.message : err);
-      if (attempt < maxRetries) {
-        console.log(`Retrying MongoDB connection in ${attempt * 2}s...`);
-        await new Promise((resolve) => setTimeout(resolve, attempt * 2000));
-      }
-    }
+  if (mongoose.connection.readyState === 1) {
+    mongoConnected = true;
+    await syncStateFromMongoAtlas();
+    return;
   }
 
-  if (mongoConnected) {
-    try {
-      const doc = await MasterStateModel.findOne({ id: "master_state" });
-      if (doc && doc.data) {
-        cachedDb = reconcileAndRepairDb(doc.data as Partial<DatabaseSchema>);
-        console.log("Loaded existing database state from MongoDB Atlas.");
-      } else {
-        const initial = createFreshDb();
-        cachedDb = reconcileAndRepairDb(initial);
-        await MasterStateModel.findOneAndUpdate(
-          { id: "master_state" },
-          { id: "master_state", data: cachedDb, updatedAt: new Date().toISOString() },
-          { upsert: true, new: true }
-        );
-        console.log("Initialized fresh database state in MongoDB Atlas.");
-      }
-    } catch (err) {
-      console.error("Failed to query initial state from MongoDB Atlas:", err);
-    }
-  } else {
-    console.warn("MongoDB Atlas connection not established during startup. Initializing resilient cache mode while retrying in background.");
+  if (isConnectingMongo) return;
+  isConnectingMongo = true;
+  try {
+    console.log("Connecting to MongoDB Atlas in background...");
+    await mongoose.connect(mongoUri, {
+      serverSelectionTimeoutMS: 10000,
+      connectTimeoutMS: 10000,
+      socketTimeoutMS: 45000,
+      family: 4,
+      maxPoolSize: 10,
+      retryWrites: true,
+    });
+    mongoConnected = true;
+    console.log("Successfully connected to MongoDB Atlas.");
+    await syncStateFromMongoAtlas();
+  } catch (err) {
+    applyPublicDnsFallbackIfSrvError(err);
+    console.error("Initial MongoDB Atlas connection failed:", err instanceof Error ? err.message : err);
+    console.warn("Server remains online in resilient cache mode while retrying MongoDB Atlas in the background.");
     console.warn("TIP: In your Render Dashboard, go to your Web Service -> Connect -> Outbound tab. Copy Render's regional CIDR IP ranges in MongoDB Atlas -> Network Access.");
-    loadDb();
     startBackgroundMongoReconnect(mongoUri);
+  } finally {
+    isConnectingMongo = false;
   }
 }
 
 // Graceful shutdown handling for MongoDB
 async function gracefulShutdown(signal: string) {
+  isShuttingDown = true;
+  if (reconnectTimer) {
+    clearInterval(reconnectTimer);
+    reconnectTimer = null;
+  }
   console.log(`Received ${signal}. Closing MongoDB connection gracefully...`);
   try {
     if (mongoose.connection.readyState === 1) {
-      await mongoose.connection.close();
+      await Promise.race([
+        mongoose.connection.close(),
+        new Promise((resolve) => setTimeout(resolve, 3000)),
+      ]);
       console.log("MongoDB connection closed successfully.");
     }
   } catch (err) {
