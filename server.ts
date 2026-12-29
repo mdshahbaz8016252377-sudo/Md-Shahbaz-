@@ -5964,6 +5964,11 @@ async function startServer() {
   }
   const isProd = process.env.NODE_ENV === "production";
 
+  // Ensure unmatched /api/* routes return JSON 404 instead of SPA index.html
+  app.use("/api", (_req: Request, res: Response) => {
+    res.status(404).json({ error: "API route not found." });
+  });
+
   const srcImagesRoot = path.resolve(process.cwd(), "src/assets/images");
 
   if (!isProd) {

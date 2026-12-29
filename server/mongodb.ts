@@ -1,25 +1,24 @@
-import { MongoClient, Db } from "mongodb";
+import mongoose from "mongoose";
 
-let client: MongoClient | null = null;
-let db: Db | null = null;
-
-export async function connectMongo(): Promise<Db | null> {
-  if (db) return db;
+export async function connectMongo() {
+  if (mongoose.connection.readyState === 1 && mongoose.connection.db) {
+    return mongoose.connection.db;
+  }
 
   const uri = process.env.MONGODB_URI;
   if (!uri) {
-    console.warn("MONGODB_URI is not set; skipping direct MongoClient connection.");
+    console.warn("MONGODB_URI is not set; skipping MongoDB connection.");
     return null;
   }
 
   try {
-    if (!client) {
-      client = new MongoClient(uri, { family: 4, serverSelectionTimeoutMS: 15000 });
-    }
-    await client.connect();
-    db = client.db(process.env.MONGODB_DB_NAME || "shahbaz_tech_labs");
+    await mongoose.connect(uri, {
+      family: 4,
+      serverSelectionTimeoutMS: 15000,
+      dbName: process.env.MONGODB_DB_NAME || "shahbaz_tech_labs",
+    });
     console.log("MongoDB connected successfully");
-    return db;
+    return mongoose.connection.db ?? null;
   } catch (err) {
     console.error("MongoDB connection error:", err);
     return null;
