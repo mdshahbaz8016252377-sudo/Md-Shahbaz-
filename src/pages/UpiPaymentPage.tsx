@@ -62,11 +62,12 @@ export function UpiPaymentPage({
   }, [amountInr]);
 
   const brandName = getSettingValue(settings, "brand_name", lang, "SHAHBAZ TECH LABS");
+  const upiPayeeName = getSettingValue(settings, "brand_name", "en", "SHAHBAZ TECH LABS");
   const brandLogo =
     safeAssetOrHttpUrl(getSettingValue(settings, "brand_logo", lang, DEFAULT_BRAND_LOGO)) ||
     DEFAULT_BRAND_LOGO;
   const ownerName = getSettingValue(settings, "owner_name", lang, "MD SHAHBAZ");
-  const upiId = getSettingValue(settings, "upi_id", lang, "8016252377@ybl");
+  const upiId = getSettingValue(settings, "upi_id", lang, "8016252377@ybl").trim();
   const upiEnabled = isSettingEnabled(settings, "upi_enabled", true);
   const upiInstructions = getSettingValue(
     settings,
@@ -89,19 +90,26 @@ export function UpiPaymentPage({
     setQrFailed(false);
   }, [qrImage]);
 
-  const numericAmount = Math.max(1, Number(customAmount) || amountInr);
-  const transactionRef = invoiceNumber ? invoiceNumber.trim() : `STL-${Date.now().toString().slice(-6)}`;
-  const refNote = invoiceNumber
-    ? `Invoice #${invoiceNumber} - ${brandName}`
-    : `Payment to ${brandName}`;
+  const parsedCustomAmount = Number(customAmount);
+  const numericAmount =
+    Number.isFinite(parsedCustomAmount) && parsedCustomAmount >= 1
+      ? Math.round(parsedCustomAmount)
+      : Math.max(1, Math.round(amountInr));
+  const cleanInvoiceRef = invoiceNumber?.trim() || "";
+  const refNote = cleanInvoiceRef
+    ? `Invoice ${cleanInvoiceRef} - ${upiPayeeName}`
+    : `Payment to ${upiPayeeName}`;
 
-  // Standard UPI URI format with literal @, payee "SHAHBAZ TECH LABS", and transaction ref
-  const upiLink = safeUpiHref(upiId, numericAmount, brandName, refNote, transactionRef);
-  const directLinks = getUpiDirectLinks(upiId, numericAmount, brandName, refNote, transactionRef);
+  // Standard P2P-safe UPI URI format (literal @, ASCII payee/note, no unauthorized P2M tr param)
+  const upiLink = safeUpiHref(upiId, numericAmount, upiPayeeName, refNote);
+  const upiLinkNoAmount = safeUpiHref(upiId, numericAmount, upiPayeeName, refNote, undefined, {
+    includeAmount: false,
+  });
+  const directLinks = getUpiDirectLinks(upiId, numericAmount, upiPayeeName, refNote);
 
-  const fallbackQrDataUrl = `https://api.qrserver.com/v1/create-qr-code/?size=280x280&data=${encodeURIComponent(
-    upiLink || `upi://pay?pa=${upiId}&pn=${encodeURIComponent(brandName)}&am=${numericAmount}&cu=INR&tn=${encodeURIComponent(refNote)}`
-  )}`;
+  const fallbackQrDataUrl = upiLink
+    ? `https://api.qrserver.com/v1/create-qr-code/?size=280x280&data=${encodeURIComponent(upiLink)}`
+    : "";
 
   const activeQrSrc = qrImage && !qrFailed ? qrImage : fallbackQrDataUrl;
   const utrWhatsappHref = safeWhatsAppHref(
@@ -497,6 +505,23 @@ export function UpiPaymentPage({
                       BHIM UPI
                     </a>
                   </div>
+                  {upiLinkNoAmount && (
+                    <div className="pt-1 text-center">
+                      <a
+                        href={upiLinkNoAmount}
+                        target="_self"
+                        rel="noopener noreferrer"
+                        onClick={() => handleIntentClick("UPI App (Manual Amount)")}
+                        className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-[#00D4FF] underline hover:text-[#C4B5FD]"
+                      >
+                        {pick(
+                          lang,
+                          "App blocked pre-filled amount? Open UPI app and enter amount manually",
+                          "ऐप ने पूर्व-निर्धारित राशि रोकी? UPI ऐप खोलें और राशि स्वयं दर्ज करें"
+                        )}
+                      </a>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -521,13 +546,13 @@ export function UpiPaymentPage({
                   <AlertTriangle className="h-5 w-5 shrink-0 text-amber-400" />
                   <div className="space-y-1.5">
                     <p className="font-bold text-amber-100">
-                      {pick(lang, "UPI App Not Opening or Not Installed?", "UPI ऐप नहीं खुला या इंस्टॉल नहीं है?")}
+                      {pick(lang, "UPI App Not Opening or Payment Blocked?", "UPI ऐप नहीं खुला या भुगतान रुका?")}
                     </p>
                     <p className="leading-relaxed text-amber-200/90 text-[11px]">
                       {pick(
                         lang,
-                        "If you are on an Android phone, please ensure Google Pay, PhonePe, Paytm, or BHIM is installed. If you are on a laptop/desktop or no app opened:",
-                        "यदि आप Android पर हैं, तो PhonePe या GPay इंस्टॉल होना चाहिए। यदि आप कंप्यूटर पर हैं या ऐप नहीं खुला:"
+                        "Some UPI apps and banks block browser-launched payment links for high amounts or on desktop/iOS. Use either verified method below:",
+                        "कुछ UPI ऐप और बैंक ब्राउज़र से खोले गए लिंक को रोक सकते हैं। नीचे दिए गए किसी भी तरीके से भुगतान करें:"
                       )}
                     </p>
                     <ul className="list-disc pl-4 space-y-1 text-amber-200/90 text-[11px]">
@@ -570,14 +595,20 @@ export function UpiPaymentPage({
 
             {/* Official QR Code Box */}
             <div className="flex flex-col items-center justify-center py-1">
-              <div className="relative aspect-square w-56 overflow-hidden rounded-xl border-2 border-white/20 bg-white p-3 shadow-2xl">
-                <img
-                  src={activeQrSrc}
-                  alt="Official PhonePe State Bank of India QR Code"
-                  referrerPolicy="no-referrer"
-                  onError={() => setQrFailed(true)}
-                  className="h-full w-full object-contain"
-                />
+              <div className="relative flex aspect-square w-56 items-center justify-center overflow-hidden rounded-xl border-2 border-white/20 bg-white p-3 shadow-2xl">
+                {activeQrSrc ? (
+                  <img
+                    src={activeQrSrc}
+                    alt="Official PhonePe State Bank of India QR Code"
+                    referrerPolicy="no-referrer"
+                    onError={() => setQrFailed(true)}
+                    className="h-full w-full object-contain"
+                  />
+                ) : (
+                  <span className="px-4 text-center text-xs font-medium text-slate-600">
+                    {pick(lang, "QR code unavailable", "QR कोड उपलब्ध नहीं है")}
+                  </span>
+                )}
               </div>
               <p className="mt-2 font-display text-xs font-bold text-[#F4F6FB]">
                 {ownerName} · {brandName}
@@ -589,16 +620,27 @@ export function UpiPaymentPage({
 
             {/* Action Buttons for QR: Download QR & Copy UPI ID */}
             <div className="grid gap-2.5 sm:grid-cols-2">
-              <a
-                href={activeQrSrc}
-                download={`SHAHBAZ-TECH-LABS-QR-${invoiceNumber || "PAY"}.png`}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-[#0C0E18] px-4 text-xs font-semibold text-[#F4F6FB] transition-colors hover:border-[#00D4FF] hover:text-[#00D4FF]"
-              >
-                <Download className="h-4 w-4 text-[#00D4FF]" />
-                {pick(lang, "Download QR Code", "QR कोड डाउनलोड")}
-              </a>
+              {activeQrSrc ? (
+                <a
+                  href={activeQrSrc}
+                  download={`SHAHBAZ-TECH-LABS-QR-${invoiceNumber || "PAY"}.png`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-[#0C0E18] px-4 text-xs font-semibold text-[#F4F6FB] transition-colors hover:border-[#00D4FF] hover:text-[#00D4FF]"
+                >
+                  <Download className="h-4 w-4 text-[#00D4FF]" />
+                  {pick(lang, "Download QR Code", "QR कोड डाउनलोड")}
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  disabled
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-[#0C0E18] px-4 text-xs font-semibold text-[#98A0B8] opacity-50"
+                >
+                  <Download className="h-4 w-4" />
+                  {pick(lang, "QR Unavailable", "QR अनुपलब्ध")}
+                </button>
+              )}
 
               <button
                 type="button"

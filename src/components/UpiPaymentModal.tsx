@@ -25,8 +25,8 @@ export function UpiPaymentModal({
 }: UpiPaymentModalProps) {
   const [copiedUpi, setCopiedUpi] = useState(false);
   const [qrFailed, setQrFailed] = useState(false);
-  const upiId = getSettingValue(settings, "upi_id", lang, "8016252377@ybl");
-  const brandName = getSettingValue(settings, "brand_name", lang, "SHAHBAZ TECH LABS");
+  const upiId = getSettingValue(settings, "upi_id", lang, "8016252377@ybl").trim();
+  const upiPayeeName = getSettingValue(settings, "brand_name", "en", "SHAHBAZ TECH LABS");
   const upiEnabled = isSettingEnabled(settings, "upi_enabled", true);
   const upiInstructions = getSettingValue(settings, "upi_instructions", lang, "");
 
@@ -38,15 +38,16 @@ export function UpiPaymentModal({
     setQrFailed(false);
   }, [qrImage]);
 
-  const refNote = invoiceNumber
-    ? `Invoice #${invoiceNumber} — ${brandName}`
-    : `Payment to ${brandName}`;
+  const cleanInvoiceRef = invoiceNumber?.trim() || "";
+  const refNote = cleanInvoiceRef
+    ? `Invoice ${cleanInvoiceRef} - ${upiPayeeName}`
+    : `Payment to ${upiPayeeName}`;
 
-  const upiLink = safeUpiHref(upiId, amountInr, brandName, refNote, invoiceNumber);
+  const upiLink = safeUpiHref(upiId, amountInr, upiPayeeName, refNote);
 
-  const fallbackQrDataUrl = `https://api.qrserver.com/v1/create-qr-code/?size=260x260&data=${encodeURIComponent(
-    upiLink || `upi://pay?pa=${upiId}&pn=${encodeURIComponent(brandName)}&am=${amountInr}&cu=INR&tn=${encodeURIComponent(refNote)}`
-  )}`;
+  const fallbackQrDataUrl = upiLink
+    ? `https://api.qrserver.com/v1/create-qr-code/?size=260x260&data=${encodeURIComponent(upiLink)}`
+    : "";
 
   const activeQrSrc = qrImage && !qrFailed ? qrImage : fallbackQrDataUrl;
 
@@ -78,14 +79,20 @@ export function UpiPaymentModal({
         </div>
 
         <div className="flex flex-col items-center justify-center rounded-2xl border border-white/10 bg-[#05050A] p-4 text-center space-y-3 sm:p-5">
-          <div className="relative aspect-square w-44 overflow-hidden rounded-xl border border-white/20 bg-white p-2.5 shadow-lg sm:w-52">
-            <img
-              src={activeQrSrc}
-              alt="UPI QR Code"
-              referrerPolicy="no-referrer"
-              onError={() => setQrFailed(true)}
-              className="h-full w-full object-contain"
-            />
+          <div className="relative flex aspect-square w-44 items-center justify-center overflow-hidden rounded-xl border border-white/20 bg-white p-2.5 shadow-lg sm:w-52">
+            {activeQrSrc ? (
+              <img
+                src={activeQrSrc}
+                alt="UPI QR Code"
+                referrerPolicy="no-referrer"
+                onError={() => setQrFailed(true)}
+                className="h-full w-full object-contain"
+              />
+            ) : (
+              <span className="px-3 text-center text-xs font-medium text-slate-600">
+                {pick(lang, "QR unavailable", "QR उपलब्ध नहीं")}
+              </span>
+            )}
           </div>
 
           <div>
@@ -150,16 +157,27 @@ export function UpiPaymentModal({
             </button>
           )}
 
-          <a
-            href={activeQrSrc}
-            download={`UPI-QR-${invoiceNumber || "payment"}.png`}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/20 bg-[#05050A] px-4 py-2.5 text-xs font-semibold text-[#F4F6FB] hover:border-[#00D4FF]"
-          >
-            <Download className="h-4 w-4 text-[#00D4FF]" />
-            {pick(lang, "Download QR Code", "QR कोड डाउनलोड करें")}
-          </a>
+          {activeQrSrc ? (
+            <a
+              href={activeQrSrc}
+              download={`UPI-QR-${invoiceNumber || "payment"}.png`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/20 bg-[#05050A] px-4 py-2.5 text-xs font-semibold text-[#F4F6FB] hover:border-[#00D4FF]"
+            >
+              <Download className="h-4 w-4 text-[#00D4FF]" />
+              {pick(lang, "Download QR Code", "QR कोड डाउनलोड करें")}
+            </a>
+          ) : (
+            <button
+              type="button"
+              disabled
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-white/10 bg-[#05050A] px-4 py-2.5 text-xs font-semibold text-[#98A0B8] opacity-50"
+            >
+              <Download className="h-4 w-4" />
+              {pick(lang, "QR Unavailable", "QR अनुपलब्ध")}
+            </button>
+          )}
         </div>
 
         <p className="text-center text-[11px] text-[#98A0B8]">

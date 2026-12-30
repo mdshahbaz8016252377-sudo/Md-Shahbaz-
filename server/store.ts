@@ -161,10 +161,18 @@ let reconnectAttempts = 0;
 let flushRetryTimer: NodeJS.Timeout | null = null;
 let sizeWarningLogged = false;
 let dbNameNoteLogged = false;
+let atlasWhitelistNoticeLogged = false;
 
 const MONGO_OP_TIMEOUT_MS = 15_000;
 const BSON_WARN_BYTES = 8 * 1024 * 1024;
 const BSON_CRITICAL_BYTES = 15 * 1024 * 1024;
+
+function isAtlasWhitelistOrTlsRejection(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /isn't whitelisted|not whitelisted|ip whitelist|tlsv1 alert internal error|ssl alert number 80/i.test(
+    msg
+  );
+}
 
 // Serialized write queue to prevent concurrent race conditions / lost updates
 let writeQueue: Promise<void> = Promise.resolve();
@@ -276,9 +284,14 @@ function attachMongoLifecycleListeners(mongoUri: string) {
   mongoose.connection.on("connected", () => {
     mongoConnected = true;
     reconnectAttempts = 0;
+    atlasWhitelistNoticeLogged = false;
   });
 
   mongoose.connection.on("error", (err) => {
+    // Avoid duplicate error logging while initDatabaseConnection / reconnect catch blocks handle the error
+    if (isConnectingMongo) return;
+    const isProduction = Boolean(process.env.NODE_ENV === "production" || process.env.RENDER);
+    if (!isProduction && isAtlasWhitelistOrTlsRejection(err)) return;
     console.error(
       "MongoDB Atlas connection error:",
       err instanceof Error ? err.message : String(err)
@@ -287,22 +300,25 @@ function attachMongoLifecycleListeners(mongoUri: string) {
 
   mongoose.connection.on("disconnected", () => {
     mongoConnected = false;
-    if (!isShuttingDown) {
-      console.warn("MongoDB Atlas disconnected. Scheduling background reconnect...");
-      startBackgroundMongoReconnect(mongoUri);
-    }
+    if (isShuttingDown || isConnectingMongo) return;
+    const isProduction = Boolean(process.env.NODE_ENV === "production" || process.env.RENDER);
+    if (!isProduction && atlasWhitelistNoticeLogged) return;
+    console.warn("MongoDB Atlas disconnected. Scheduling background reconnect...");
+    startBackgroundMongoReconnect(mongoUri);
   });
 }
 
-function startBackgroundMongoReconnect(mongoUri: string) {
+function startBackgroundMongoReconnect(mongoUri: string, overrideDelayMs?: number) {
   if (reconnectTimer || isShuttingDown) return;
-  const delayMs = Math.min(60_000, 15_000 * Math.pow(2, Math.min(reconnectAttempts, 2)));
+  const delayMs =
+    overrideDelayMs ?? Math.min(60_000, 15_000 * Math.pow(2, Math.min(reconnectAttempts, 2)));
   reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
     if (isShuttingDown) return;
     if (mongoose.connection.readyState === 1) {
       mongoConnected = true;
       reconnectAttempts = 0;
+      atlasWhitelistNoticeLogged = false;
       await syncStateFromMongoAtlas();
       return;
     }
@@ -312,8 +328,11 @@ function startBackgroundMongoReconnect(mongoUri: string) {
     }
     isConnectingMongo = true;
     reconnectAttempts += 1;
+    const isProduction = Boolean(process.env.NODE_ENV === "production" || process.env.RENDER);
     try {
-      console.log(`Background reconnect attempt #${reconnectAttempts}: connecting to MongoDB Atlas...`);
+      if (isProduction || !atlasWhitelistNoticeLogged) {
+        console.log(`Background reconnect attempt #${reconnectAttempts}: connecting to MongoDB Atlas...`);
+      }
       await mongoose.connect(mongoUri, {
         serverSelectionTimeoutMS: 10000,
         connectTimeoutMS: 10000,
@@ -324,12 +343,23 @@ function startBackgroundMongoReconnect(mongoUri: string) {
       });
       mongoConnected = true;
       reconnectAttempts = 0;
+      atlasWhitelistNoticeLogged = false;
       console.log("MongoDB Atlas background reconnection succeeded!");
       await syncStateFromMongoAtlas();
     } catch (err) {
       applyPublicDnsFallbackIfSrvError(err);
-      console.warn("Background MongoDB reconnect failed:", err instanceof Error ? err.message : err);
-      startBackgroundMongoReconnect(mongoUri);
+      if (!isProduction && isAtlasWhitelistOrTlsRejection(err)) {
+        if (!atlasWhitelistNoticeLogged) {
+          atlasWhitelistNoticeLogged = true;
+          console.log(
+            "Preview mode: MongoDB Atlas rejected this preview IP (not on Atlas IP Access List). Continuing cleanly on local JSON cache (data/db.json)."
+          );
+        }
+        startBackgroundMongoReconnect(mongoUri, 300_000);
+      } else {
+        console.warn("Background MongoDB reconnect failed:", err instanceof Error ? err.message : err);
+        startBackgroundMongoReconnect(mongoUri);
+      }
     } finally {
       isConnectingMongo = false;
     }
@@ -343,7 +373,7 @@ export function isMongoConnected(): boolean {
 
 export async function initDatabaseConnection(): Promise<void> {
   const mongoUri = process.env.MONGODB_URI?.trim();
-  const isProduction = process.env.NODE_ENV === "production" || process.env.RENDER;
+  const isProduction = Boolean(process.env.NODE_ENV === "production" || process.env.RENDER);
 
   // Ensure in-memory/local cache is initialized immediately
   loadDb();
@@ -389,14 +419,25 @@ export async function initDatabaseConnection(): Promise<void> {
       retryWrites: true,
     });
     mongoConnected = true;
+    atlasWhitelistNoticeLogged = false;
     console.log("Successfully connected to MongoDB Atlas.");
     await syncStateFromMongoAtlas();
   } catch (err) {
     applyPublicDnsFallbackIfSrvError(err);
-    console.error("Initial MongoDB Atlas connection failed:", err instanceof Error ? err.message : err);
-    console.warn("Server remains online in resilient cache mode while retrying MongoDB Atlas in the background.");
-    console.warn("TIP: In your Render Dashboard, go to your Web Service -> Connect -> Outbound tab. Copy Render's regional CIDR IP ranges in MongoDB Atlas -> Network Access.");
-    startBackgroundMongoReconnect(mongoUri);
+    if (!isProduction && isAtlasWhitelistOrTlsRejection(err)) {
+      if (!atlasWhitelistNoticeLogged) {
+        atlasWhitelistNoticeLogged = true;
+        console.log(
+          "Preview mode: MongoDB Atlas rejected this preview IP (not on Atlas IP Access List). Server remains online using local JSON storage (data/db.json)."
+        );
+      }
+      startBackgroundMongoReconnect(mongoUri, 300_000);
+    } else {
+      console.error("Initial MongoDB Atlas connection failed:", err instanceof Error ? err.message : err);
+      console.warn("Server remains online in resilient cache mode while retrying MongoDB Atlas in the background.");
+      console.warn("TIP: In your Render Dashboard, go to your Web Service -> Connect -> Outbound tab. Copy Render's regional CIDR IP ranges in MongoDB Atlas -> Network Access.");
+      startBackgroundMongoReconnect(mongoUri);
+    }
   } finally {
     isConnectingMongo = false;
   }

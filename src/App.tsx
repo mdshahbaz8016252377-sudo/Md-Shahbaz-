@@ -174,15 +174,23 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const inv = params.get("invoice") || params.get("inv");
-      const am = params.get("amount") || params.get("amt");
-      if (inv) setPayInvoiceNumber(inv);
-      if (am && !Number.isNaN(Number(am))) setPayInvoiceAmount(Number(am));
-    } catch {
-      // ignore
-    }
+    const syncPaymentParamsFromUrl = () => {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const inv = params.get("invoice") || params.get("inv");
+        const am = params.get("amount") || params.get("amt");
+        setPayInvoiceNumber(inv ? inv.trim() : "");
+        const parsedAm = am ? Number(am) : NaN;
+        setPayInvoiceAmount(
+          Number.isFinite(parsedAm) && parsedAm >= 1 ? Math.round(parsedAm) : 25000
+        );
+      } catch {
+        setPayInvoiceNumber("");
+        setPayInvoiceAmount(25000);
+      }
+    };
+
+    syncPaymentParamsFromUrl();
 
     const handlePopState = () => {
       const loc = parseLocation();
@@ -191,6 +199,12 @@ export default function App() {
       setBlogSlug(loc.blogSlug);
       setProjectSlug(loc.projectSlug);
       setIsProjectVault(loc.scrollToCompleted);
+      if (loc.route === "payment") {
+        syncPaymentParamsFromUrl();
+      } else {
+        setPayInvoiceNumber("");
+        setPayInvoiceAmount(25000);
+      }
     };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
@@ -527,8 +541,19 @@ export default function App() {
     next: AppRoute,
     params?: { invoice?: string; amount?: number }
   ) => {
-    if (params?.invoice) setPayInvoiceNumber(params.invoice);
-    if (params?.amount) setPayInvoiceAmount(params.amount);
+    const nextInvoice = params?.invoice?.trim() || "";
+    const nextAmount =
+      params?.amount !== undefined && Number.isFinite(params.amount) && params.amount >= 1
+        ? Math.round(params.amount)
+        : 25000;
+
+    if (next === "payment") {
+      setPayInvoiceNumber(nextInvoice);
+      setPayInvoiceAmount(nextAmount);
+    } else {
+      setPayInvoiceNumber("");
+      setPayInvoiceAmount(25000);
+    }
 
     setRoute(next);
     setIsProjectVault(false);
@@ -540,8 +565,8 @@ export default function App() {
     try {
       const path = next === "home" ? "/" : `/${next}`;
       let search = "";
-      if (next === "payment" && params?.invoice) {
-        search = `?invoice=${encodeURIComponent(params.invoice)}&amount=${params.amount ?? payInvoiceAmount}`;
+      if (next === "payment" && nextInvoice) {
+        search = `?invoice=${encodeURIComponent(nextInvoice)}&amount=${nextAmount}`;
       }
       window.history.pushState({ route: next }, "", `${path}${search}`);
     } catch {

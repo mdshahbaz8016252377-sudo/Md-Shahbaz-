@@ -93,31 +93,66 @@ export interface UpiDirectLinks {
   bhim: string;
 }
 
+export interface UpiHrefOptions {
+  includeAmount?: boolean;
+  merchantCode?: string;
+}
+
+function toAsciiUpiText(value: string, fallback: string, maxLen = 50): string {
+  const normalized = value
+    .replace(/[\u2013\u2014]/g, "-")
+    .replace(/#/g, "")
+    .replace(/[^\x20-\x7E]/g, " ")
+    .replace(/[^A-Za-z0-9 .,:()/-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const safe = normalized || fallback;
+  return safe.slice(0, maxLen).trim();
+}
+
 export function safeUpiHref(
   upiId: string,
   amountInr: number,
   payeeName: string,
   transactionNote: string,
-  transactionRef?: string
+  transactionRef?: string,
+  options?: UpiHrefOptions
 ): string | null {
   if (!upiId || isPlaceholderText(upiId)) return null;
   const cleanId = upiId.trim().replace(/\s+/g, "");
-  if (!cleanId.includes("@")) return null;
+  if (!/^[a-zA-Z0-9._-]{2,}@[a-zA-Z0-9.-]{2,}$/.test(cleanId)) return null;
 
-  const cleanAmount = Math.max(1, Math.round(amountInr)).toString();
-  const cleanPayee = (payeeName || "SHAHBAZ TECH LABS").trim();
-  const cleanNote = (transactionNote || "Payment to SHAHBAZ TECH LABS").trim();
+  const cleanPayee = toAsciiUpiText(payeeName || "", "SHAHBAZ TECH LABS", 40);
+  const cleanNote = toAsciiUpiText(transactionNote || "", "Payment to SHAHBAZ TECH LABS", 50);
 
-  // Strict RFC 3986 encoding with %20 for spaces, keeping @ raw for UPI parser compatibility
-  const encodeVal = (val: string) =>
-    encodeURIComponent(val).replace(/%20/g, "%20");
+  const encodeVal = (val: string) => encodeURIComponent(val);
 
-  let query = `pa=${cleanId}&pn=${encodeVal(cleanPayee)}&am=${cleanAmount}&cu=INR&tn=${encodeVal(cleanNote)}`;
-  if (transactionRef && transactionRef.trim()) {
-    query += `&tr=${encodeVal(transactionRef.trim())}`;
+  const parts = [
+    `pa=${cleanId}`,
+    `pn=${encodeVal(cleanPayee)}`,
+  ];
+
+  if (options?.includeAmount !== false) {
+    const safeNumeric =
+      Number.isFinite(amountInr) && amountInr >= 1 ? Math.round(amountInr * 100) / 100 : 1;
+    parts.push(`am=${safeNumeric.toFixed(2)}`);
   }
 
-  return `upi://pay?${query}`;
+  parts.push("cu=INR");
+  parts.push(`tn=${encodeVal(cleanNote)}`);
+
+  // Only include commercial P2M parameters (mc + tr) when an explicit 4-digit merchant code is configured.
+  // Personal/P2P VPAs must not emit tr without mc to avoid UPI app risk-policy rejections.
+  const merchantCode = options?.merchantCode?.trim();
+  if (merchantCode && /^\d{4}$/.test(merchantCode)) {
+    parts.push(`mc=${merchantCode}`);
+    const cleanRef = toAsciiUpiText(transactionRef || "", "", 35).replace(/\s+/g, "-");
+    if (cleanRef) {
+      parts.push(`tr=${encodeVal(cleanRef)}`);
+    }
+  }
+
+  return `upi://pay?${parts.join("&")}`;
 }
 
 export function getUpiDirectLinks(
@@ -125,9 +160,17 @@ export function getUpiDirectLinks(
   amountInr: number,
   payeeName: string,
   transactionNote: string,
-  transactionRef?: string
+  transactionRef?: string,
+  options?: UpiHrefOptions
 ): UpiDirectLinks | null {
-  const generic = safeUpiHref(upiId, amountInr, payeeName, transactionNote, transactionRef);
+  const generic = safeUpiHref(
+    upiId,
+    amountInr,
+    payeeName,
+    transactionNote,
+    transactionRef,
+    options
+  );
   if (!generic) return null;
 
   const queryString = generic.replace(/^upi:\/\/pay\?/, "");
