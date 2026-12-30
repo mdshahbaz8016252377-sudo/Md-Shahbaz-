@@ -711,6 +711,154 @@ app.get("/api/public/bootstrap", (_req: Request, res: Response) => {
   });
 });
 
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function toSitemapDate(iso?: string): string | null {
+  if (!iso || typeof iso !== "string") return null;
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return null;
+  return new Date(parsed).toISOString().slice(0, 10);
+}
+
+function resolveCanonicalBaseUrl(): string {
+  const configured = (process.env.APP_URL || "").trim().replace(/\/+$/, "");
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return `${parsed.protocol}//${parsed.host}`;
+      }
+    } catch {
+      // fall through to canonical production origin
+    }
+  }
+  return "https://shahbaz-tech-labs.onrender.com";
+}
+
+app.get("/sitemap.xml", (_req: Request, res: Response) => {
+  const db = loadDb();
+  const baseUrl = resolveCanonicalBaseUrl();
+  const excludedSlugs = new Set([
+    "admin",
+    "portal",
+    "client",
+    "login",
+    "api",
+    "assets",
+    "uploads",
+    "pay",
+    "upi",
+  ]);
+  const systemMeta: Record<string, { path: string; changefreq: string; priority: string }> = {
+    home: { path: "/", changefreq: "weekly", priority: "1.0" },
+    services: { path: "/services", changefreq: "weekly", priority: "0.9" },
+    portfolio: { path: "/portfolio", changefreq: "weekly", priority: "0.9" },
+    pricing: { path: "/pricing", changefreq: "monthly", priority: "0.8" },
+    about: { path: "/about", changefreq: "monthly", priority: "0.8" },
+    contact: { path: "/contact", changefreq: "monthly", priority: "0.8" },
+    blog: { path: "/blog", changefreq: "weekly", priority: "0.7" },
+    payment: { path: "/payment", changefreq: "monthly", priority: "0.5" },
+  };
+
+  interface SitemapEntry {
+    loc: string;
+    lastmod: string | null;
+    changefreq: string;
+    priority: string;
+  }
+
+  const seenLocs = new Set<string>();
+  const entries: SitemapEntry[] = [];
+  const pushEntry = (
+    pathname: string,
+    lastmod: string | null,
+    changefreq: string,
+    priority: string
+  ) => {
+    const loc = `${baseUrl}${pathname}`;
+    if (seenLocs.has(loc)) return;
+    seenLocs.add(loc);
+    entries.push({ loc, lastmod, changefreq, priority });
+  };
+
+  // Published canonical system & custom CMS pages (exclude noIndex and private slugs)
+  const publishedPages = [...db.pages]
+    .filter((p) => p.status === "PUBLISHED" && !p.seo?.noIndex)
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+
+  for (const page of publishedPages) {
+    const slug = (page.slug || "").trim().toLowerCase();
+    if (!slug || excludedSlugs.has(slug)) continue;
+    const lastmod = toSitemapDate(page.updatedAt) || toSitemapDate(db.cmsPublishedAt);
+    if (page.isSystemPage && systemMeta[slug]) {
+      const meta = systemMeta[slug];
+      pushEntry(meta.path, lastmod, meta.changefreq, meta.priority);
+    } else if (!page.isSystemPage && !RESERVED_PAGE_SLUGS.has(slug)) {
+      pushEntry(`/page/${encodeURIComponent(slug)}`, lastmod, "monthly", "0.7");
+    }
+  }
+
+  // Published blog posts
+  const publishedPosts = [...db.blogPosts]
+    .filter((b) => b.status === "PUBLISHED" && b.slug)
+    .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
+  for (const post of publishedPosts) {
+    const slug = post.slug.trim().toLowerCase();
+    if (!slug) continue;
+    pushEntry(
+      `/blog/${encodeURIComponent(slug)}`,
+      toSitemapDate(post.updatedAt) || toSitemapDate(post.publishedAt),
+      "monthly",
+      "0.7"
+    );
+  }
+
+  // Published portfolio projects (concept demos & published completed projects)
+  const publishedPortfolio = [...db.portfolio]
+    .filter(
+      (p) =>
+        p.slug &&
+        p.isPublished &&
+        (!p.projectStatus || p.projectStatus === "PUBLISHED")
+    )
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+  for (const item of publishedPortfolio) {
+    const slug = item.slug.trim().toLowerCase();
+    if (!slug) continue;
+    pushEntry(
+      `/project/${encodeURIComponent(slug)}`,
+      toSitemapDate(db.cmsPublishedAt),
+      "monthly",
+      "0.6"
+    );
+  }
+
+  const urlsXml = entries
+    .map((entry) => {
+      const parts = [`    <loc>${escapeXml(entry.loc)}</loc>`];
+      if (entry.lastmod) {
+        parts.push(`    <lastmod>${escapeXml(entry.lastmod)}</lastmod>`);
+      }
+      parts.push(`    <changefreq>${escapeXml(entry.changefreq)}</changefreq>`);
+      parts.push(`    <priority>${escapeXml(entry.priority)}</priority>`);
+      return `  <url>\n${parts.join("\n")}\n  </url>`;
+    })
+    .join("\n");
+
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlsXml}\n</urlset>\n`;
+  res.status(200);
+  res.setHeader("Content-Type", "application/xml; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  res.send(xml);
+});
+
 // Public read-only coupon validator (never exposes disabled or full coupon lists)
 app.post(
   "/api/public/validate-coupon",
