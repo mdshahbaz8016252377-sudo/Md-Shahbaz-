@@ -1056,6 +1056,8 @@ export default function App() {
             invoiceNumber={payInvoiceNumber}
             amountInr={payInvoiceAmount}
             clientName={user?.name}
+            clientEmail={user?.email}
+            clientPhone={user?.phone}
             onGoHome={() => navigate("home")}
             onGoPortal={() => navigate("portal")}
             onMessage={showToast}

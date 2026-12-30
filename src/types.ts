@@ -24,7 +24,8 @@ export type InvoiceStatus =
   | "OVERDUE"
   | "CANCELLED";
 export type PaymentMethod = "UPI" | "BANK_TRANSFER" | "CASH" | "OTHER";
-export type PaymentStatus = "PENDING_VERIFICATION" | "VERIFIED" | "REJECTED";
+export type PaymentStatus = "PENDING_VERIFICATION" | "VERIFIED" | "FAILED" | "REJECTED";
+export type PaymentSource = "WEBSITE_UPI" | "CLIENT_PORTAL" | "ADMIN_MANUAL";
 
 export interface PublicUser {
   id: string;
@@ -278,12 +279,19 @@ export interface InvoiceRecord {
 
 export interface PaymentRecord {
   id: string;
+  orderId?: string;
   invoiceId: string;
   invoiceNumber: string;
   clientId: string;
   clientName: string;
+  customerEmail?: string;
+  customerPhone?: string;
   amountInr: number;
   method: PaymentMethod;
+  source?: PaymentSource;
+  initiatedApp?: string;
+  initiatedAt?: string;
+  submittedAt?: string;
   referenceUtr: string;
   proofNote: string;
   status: PaymentStatus;
@@ -291,6 +299,9 @@ export interface PaymentRecord {
   verifiedByName: string;
   verifiedAt: string;
   adminRemarks: string;
+  // Server-only SHA-256 hashes (never returned by API or serialized to public backups)
+  trackingTokenHash?: string;
+  attemptTokenHash?: string;
 }
 
 export interface NotificationRecord {

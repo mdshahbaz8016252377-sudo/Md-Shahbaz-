@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { CreditCard, LogOut, Plus, Printer, Search } from "lucide-react";
 import type { AppRoute } from "../components/Navbar";
 import type {
@@ -15,7 +15,9 @@ import type {
 import {
   DEFAULT_BRAND_LOGO,
   formatDate,
+  formatDateTime,
   formatINR,
+  formatPaymentSource,
   getSettingValue,
   getStatusMeta,
   pick,
@@ -73,6 +75,7 @@ export function ClientDashboardPage({
   const [commentByProject, setCommentByProject] = useState<Record<string, string>>({});
 
   // Payment proof form
+  const hasSelectedInvoiceRef = useRef(false);
   const [payInvoiceId, setPayInvoiceId] = useState("");
   const [payAmount, setPayAmount] = useState("");
   const [payMethod, setPayMethod] = useState<PaymentMethod>("UPI");
@@ -87,6 +90,14 @@ export function ClientDashboardPage({
   const [pGst, setPGst] = useState(user.gstNumber);
   const [pAddress, setPAddress] = useState(user.address);
 
+  useEffect(() => {
+    setPName(user.name);
+    setPPhone(user.phone);
+    setPCompany(user.companyName);
+    setPGst(user.gstNumber);
+    setPAddress(user.address);
+  }, [user]);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
@@ -100,12 +111,13 @@ export function ClientDashboardPage({
         setPayments(data.payments || []);
         setEnquiries(data.enquiries || []);
         setNotifications(data.notifications || []);
-        if (!payInvoiceId && data.invoices?.length > 0) {
+        if (!hasSelectedInvoiceRef.current && data.invoices?.length > 0) {
           const unpaid = data.invoices.find(
             (i: InvoiceRecord) =>
               i.status !== "PAID" && i.status !== "DRAFT" && i.status !== "CANCELLED"
           );
           if (unpaid) {
+            hasSelectedInvoiceRef.current = true;
             setPayInvoiceId(unpaid.id);
             setPayAmount(String(unpaid.balanceDueInr ?? unpaid.totalInr));
           }
@@ -114,7 +126,7 @@ export function ClientDashboardPage({
     } finally {
       setLoading(false);
     }
-  }, [token, payInvoiceId]);
+  }, [token]);
 
   useEffect(() => {
     void loadData();
@@ -332,7 +344,7 @@ export function ClientDashboardPage({
         </aside>
 
         {/* Main Viewport */}
-        <div className="lg:col-span-9 space-y-6">
+        <div className="min-w-0 lg:col-span-9 space-y-6">
           {feedback && (
             <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200">
               {feedback}
@@ -663,6 +675,7 @@ export function ClientDashboardPage({
                           required
                           value={payInvoiceId}
                           onChange={(e) => {
+                            hasSelectedInvoiceRef.current = true;
                             setPayInvoiceId(e.target.value);
                             const found = payableInvoices.find((i) => i.id === e.target.value);
                             if (found) setPayAmount(String(found.balanceDueInr ?? found.totalInr));
@@ -747,11 +760,14 @@ export function ClientDashboardPage({
                       <table className="w-full text-left text-xs">
                         <thead>
                           <tr className="border-b border-white/10 text-[#98A0B8]">
-                            <th className="px-4 py-3">Invoice</th>
-                            <th className="px-4 py-3">UTR</th>
-                            <th className="px-4 py-3">Method</th>
-                            <th className="px-4 py-3 text-right">Amount</th>
-                            <th className="px-4 py-3">Status</th>
+                            <th className="px-4 py-3">{pick(lang, "Order ID", "ऑर्डर ID")}</th>
+                            <th className="px-4 py-3">{pick(lang, "Invoice", "चालान")}</th>
+                            <th className="px-4 py-3">{pick(lang, "Source", "स्रोत")}</th>
+                            <th className="px-4 py-3">{pick(lang, "UTR / Ref", "UTR / संदर्भ")}</th>
+                            <th className="px-4 py-3">{pick(lang, "Method", "माध्यम")}</th>
+                            <th className="px-4 py-3">{pick(lang, "Date & Time", "दिनांक व समय")}</th>
+                            <th className="px-4 py-3 text-right">{pick(lang, "Amount", "राशि")}</th>
+                            <th className="px-4 py-3">{pick(lang, "Status", "स्थिति")}</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-white/5">
@@ -759,9 +775,27 @@ export function ClientDashboardPage({
                             const sm = getStatusMeta(p.status, lang);
                             return (
                               <tr key={p.id}>
+                                <td className="px-4 py-3 font-mono text-[11px] text-[#00D4FF]">
+                                  {p.orderId || p.id}
+                                </td>
                                 <td className="px-4 py-3 font-mono">{p.invoiceNumber}</td>
-                                <td className="px-4 py-3 font-mono">{p.referenceUtr}</td>
-                                <td className="px-4 py-3">{p.method}</td>
+                                <td className="px-4 py-3 text-[#98A0B8]">
+                                  {formatPaymentSource(p.source, lang)}
+                                </td>
+                                <td className="px-4 py-3 font-mono">
+                                  {p.referenceUtr || pick(lang, "Awaiting UTR", "UTR प्रतीक्षित")}
+                                </td>
+                                <td className="px-4 py-3">
+                                  {p.method}
+                                  {p.initiatedApp ? (
+                                    <span className="block text-[10px] text-[#98A0B8]">
+                                      {p.initiatedApp}
+                                    </span>
+                                  ) : null}
+                                </td>
+                                <td className="px-4 py-3 whitespace-nowrap text-[11px] text-[#98A0B8]">
+                                  {formatDateTime(p.paidAt || p.initiatedAt || "")}
+                                </td>
                                 <td className="px-4 py-3 text-right font-mono tabular-nums">
                                   {formatINR(p.amountInr)}
                                 </td>

@@ -8,7 +8,14 @@ import type {
   PaymentRecord,
   PublicUser,
 } from "../types";
-import { formatDate, formatINR, getStatusMeta, pick } from "../lib/format";
+import {
+  formatDate,
+  formatDateTime,
+  formatINR,
+  formatPaymentSource,
+  getStatusMeta,
+  pick,
+} from "../lib/format";
 import { downloadCsv } from "../lib/csv";
 import { ConfirmDialog } from "./ConfirmDialog";
 
@@ -74,8 +81,9 @@ export function AdminBillingPanel({
   const [recUtr, setRecUtr] = useState("");
   const [recNote, setRecNote] = useState("");
 
-  // Payment verification remarks
+  // Payment verification remarks & optional bank UTR entry for initiated orders
   const [remarksByPayId, setRemarksByPayId] = useState<Record<string, string>>({});
+  const [utrByPayId, setUtrByPayId] = useState<Record<string, string>>({});
 
   // Search / filters
   const [invSearch, setInvSearch] = useState("");
@@ -270,7 +278,7 @@ export function AdminBillingPanel({
     }
   }
 
-  async function verifyPayment(id: string, decision: "VERIFIED" | "REJECTED") {
+  async function verifyPayment(id: string, decision: "VERIFIED" | "REJECTED" | "FAILED") {
     if (verifyingPayId === id) return;
     setVerifyingPayId(id);
     try {
@@ -280,15 +288,20 @@ export function AdminBillingPanel({
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ decision, adminRemarks: remarksByPayId[id] || "" }),
+        body: JSON.stringify({
+          decision,
+          adminRemarks: remarksByPayId[id] || "",
+          referenceUtr: utrByPayId[id] || "",
+        }),
       });
       const data = await res.json();
       if (res.ok) {
         setRemarksByPayId((prev) => ({ ...prev, [id]: "" }));
+        setUtrByPayId((prev) => ({ ...prev, [id]: "" }));
         onMessage(`Payment marked ${decision}.`);
         onRefresh();
       } else {
-        onMessage(data.error || "Could not verify payment.", true);
+        onMessage(data.error || "Could not update payment status.", true);
       }
     } catch {
       onMessage("Network error while verifying payment. Please try again.", true);
@@ -324,16 +337,36 @@ export function AdminBillingPanel({
   function exportPaymentsCsv() {
     downloadCsv(
       `stl-payments-${new Date().toISOString().slice(0, 10)}.csv`,
-      ["Payment ID", "Invoice #", "Client", "Amount (INR)", "Method", "UTR / Ref", "Status", "Paid At", "Verified By", "Verified At", "Remarks"],
+      [
+        "Order ID",
+        "Payment ID",
+        "Payment Source",
+        "UPI App",
+        "Invoice #",
+        "Customer",
+        "Customer Contact",
+        "Amount (INR)",
+        "Method",
+        "UTR / Ref",
+        "Status",
+        "Date & Time",
+        "Verified By",
+        "Verified At",
+        "Remarks",
+      ],
       filteredPayments.map((p) => [
+        p.orderId || p.id,
         p.id,
+        formatPaymentSource(p.source, lang),
+        p.initiatedApp || "",
         p.invoiceNumber,
         p.clientName,
+        [p.customerPhone, p.customerEmail].filter(Boolean).join(" / "),
         p.amountInr,
         p.method,
-        p.referenceUtr,
+        p.referenceUtr || "Awaiting UTR",
         p.status,
-        p.paidAt,
+        p.paidAt || p.initiatedAt || "",
         p.verifiedByName,
         p.verifiedAt,
         p.adminRemarks,
@@ -549,12 +582,21 @@ export function AdminBillingPanel({
         </div>
       </form>
 
-      {/* Manual Payment Verification Queue */}
+      {/* Manual Payment Verification Queue & Website UPI Tracking */}
       <div className="rounded-xl border border-white/10 bg-[#0C0E18] p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 className="font-display text-base font-semibold text-[#F4F6FB]">
-            {pick(lang, "Payment Verification Queue", "भुगतान सत्यापन कतार")}
-          </h3>
+          <div>
+            <h3 className="font-display text-base font-semibold text-[#F4F6FB]">
+              {pick(lang, "Payment Verification Queue & UPI Orders", "भुगतान सत्यापन कतार और UPI ऑर्डर")}
+            </h3>
+            <p className="mt-0.5 text-[11px] text-[#98A0B8]">
+              {pick(
+                lang,
+                "All Website UPI Payment orders and client/manual payment proofs appear here as Pending until verified against your bank statement.",
+                "वेबसाइट UPI ऑर्डर और क्लाइंट/मैन्युअल भुगतान प्रमाण बैंक स्टेटमेंट से सत्यापित होने तक यहाँ लंबित दिखते हैं।"
+              )}
+            </p>
+          </div>
           <div className="flex items-center gap-2">
             <select
               value={payFilter}
@@ -564,6 +606,7 @@ export function AdminBillingPanel({
               <option value="ALL">All</option>
               <option value="PENDING_VERIFICATION">Pending</option>
               <option value="VERIFIED">Verified</option>
+              <option value="FAILED">Failed</option>
               <option value="REJECTED">Rejected</option>
             </select>
             <button
@@ -581,53 +624,140 @@ export function AdminBillingPanel({
           <p className="text-xs text-[#98A0B8]">{pick(lang, "No payment records match.", "कोई भुगतान रिकॉर्ड नहीं।")}</p>
         ) : (
           <div className="divide-y divide-white/10">
-            {filteredPayments.map((pay) => (
-              <div key={pay.id} className="space-y-2 py-3 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <p className="font-medium text-[#F4F6FB]">
-                      {pay.invoiceNumber} · {pay.clientName} ·{" "}
-                      <span className="font-mono text-[#00D4FF]">{formatINR(pay.amountInr)}</span>
-                    </p>
-                    <p className="text-[#98A0B8]">
-                      {pay.method} · UTR: <span className="font-mono">{pay.referenceUtr}</span> ·{" "}
-                      <span className={getStatusMeta(pay.status, lang).tone}>
-                        {getStatusMeta(pay.status, lang).label}
-                      </span>
-                      {pay.verifiedByName ? ` · by ${pay.verifiedByName}` : ""}
-                    </p>
-                  </div>
-                  {pay.status === "PENDING_VERIFICATION" && (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        placeholder="Remarks..."
-                        value={remarksByPayId[pay.id] || ""}
-                        onChange={(e) =>
-                          setRemarksByPayId((prev) => ({ ...prev, [pay.id]: e.target.value }))
-                        }
-                        className="w-36 rounded-lg border border-white/15 bg-[#05050A] px-2.5 py-1.5 text-xs text-[#F4F6FB]"
-                      />
-                      <button
-                        type="button"
-                        disabled={verifyingPayId === pay.id}
-                        onClick={() => void verifyPayment(pay.id, "VERIFIED")}
-                        className="cursor-pointer rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-[#05050A] disabled:opacity-40"
-                      >
-                        {verifyingPayId === pay.id ? "..." : "Verify Paid"}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={verifyingPayId === pay.id}
-                        onClick={() => void verifyPayment(pay.id, "REJECTED")}
-                        className="cursor-pointer rounded-lg border border-rose-500/40 px-3 py-1.5 text-xs text-rose-300 disabled:opacity-40"
-                      >
-                        Reject
-                      </button>
+            {filteredPayments.map((pay) => {
+              const statusMeta = getStatusMeta(pay.status, lang);
+              const sourceLabel = formatPaymentSource(pay.source, lang);
+              const hasUtr = Boolean(pay.referenceUtr.trim());
+              const customerContact = [pay.customerPhone, pay.customerEmail].filter(Boolean).join(" · ");
+              return (
+                <div key={pay.id} className="space-y-3 py-4 text-xs">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-[#F4F6FB]">{pay.clientName}</span>
+                        <span className="font-mono text-sm font-bold text-[#00D4FF]">
+                          {formatINR(pay.amountInr)}
+                        </span>
+                        <span
+                          className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
+                            pay.source === "WEBSITE_UPI"
+                              ? "border-[#00D4FF]/40 bg-[#00D4FF]/10 text-[#00D4FF]"
+                              : "border-white/15 bg-white/5 text-[#98A0B8]"
+                          }`}
+                        >
+                          {sourceLabel}
+                        </span>
+                        <span className={`font-semibold ${statusMeta.tone}`}>
+                          {statusMeta.label}
+                        </span>
+                      </div>
+
+                      <div className="grid gap-x-5 gap-y-1 text-[11px] text-[#98A0B8] sm:grid-cols-2 lg:grid-cols-3">
+                        <p>
+                          Order ID:{" "}
+                          <span className="font-mono text-[#F4F6FB]">
+                            {pay.orderId || pay.id}
+                          </span>
+                        </p>
+                        <p>
+                          UTR / Ref:{" "}
+                          <span className={`font-mono ${hasUtr ? "text-emerald-300" : "text-amber-300"}`}>
+                            {hasUtr ? pay.referenceUtr : "Awaiting UTR"}
+                          </span>
+                        </p>
+                        <p>
+                          Date & Time:{" "}
+                          <span className="text-[#F4F6FB]">
+                            {formatDateTime(pay.paidAt || pay.initiatedAt || "")}
+                          </span>
+                        </p>
+                        <p>
+                          Method:{" "}
+                          <span className="text-[#F4F6FB]">
+                            {pay.method}
+                            {pay.initiatedApp ? ` (${pay.initiatedApp})` : ""}
+                          </span>
+                        </p>
+                        <p>
+                          Invoice / Ref:{" "}
+                          <span className="font-mono text-[#F4F6FB]">
+                            {pay.invoiceNumber || "Direct Website UPI"}
+                          </span>
+                        </p>
+                        {customerContact && (
+                          <p>
+                            Contact: <span className="text-[#F4F6FB]">{customerContact}</span>
+                          </p>
+                        )}
+                      </div>
+
+                      {(pay.verifiedByName || pay.adminRemarks) && (
+                        <p className="text-[11px] text-[#98A0B8]">
+                          {pay.verifiedByName ? `Reviewed by ${pay.verifiedByName}` : ""}
+                          {pay.verifiedAt ? ` (${formatDateTime(pay.verifiedAt)})` : ""}
+                          {pay.adminRemarks ? ` · Note: ${pay.adminRemarks}` : ""}
+                        </p>
+                      )}
                     </div>
-                  )}
+
+                    {pay.status === "PENDING_VERIFICATION" && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {!hasUtr && (
+                          <input
+                            placeholder="Bank UTR (to verify)..."
+                            value={utrByPayId[pay.id] || ""}
+                            onChange={(e) =>
+                              setUtrByPayId((prev) => ({ ...prev, [pay.id]: e.target.value }))
+                            }
+                            className="w-40 rounded-lg border border-white/15 bg-[#05050A] px-2.5 py-1.5 font-mono text-xs text-[#F4F6FB]"
+                          />
+                        )}
+                        <input
+                          placeholder="Remarks..."
+                          value={remarksByPayId[pay.id] || ""}
+                          onChange={(e) =>
+                            setRemarksByPayId((prev) => ({ ...prev, [pay.id]: e.target.value }))
+                          }
+                          className="w-36 rounded-lg border border-white/15 bg-[#05050A] px-2.5 py-1.5 text-xs text-[#F4F6FB]"
+                        />
+                        <button
+                          type="button"
+                          disabled={
+                            verifyingPayId === pay.id ||
+                            (!hasUtr && (utrByPayId[pay.id] || "").trim().length < 4)
+                          }
+                          title={
+                            !hasUtr && (utrByPayId[pay.id] || "").trim().length < 4
+                              ? "Customer has not submitted UTR yet. Enter confirmed bank UTR to verify."
+                              : "Verify payment against bank statement"
+                          }
+                          onClick={() => void verifyPayment(pay.id, "VERIFIED")}
+                          className="cursor-pointer rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-[#05050A] disabled:opacity-40"
+                        >
+                          {verifyingPayId === pay.id ? "..." : "Verify Paid"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={verifyingPayId === pay.id}
+                          onClick={() => void verifyPayment(pay.id, "FAILED")}
+                          className="cursor-pointer rounded-lg border border-amber-500/40 px-3 py-1.5 text-xs text-amber-300 hover:bg-amber-500/10 disabled:opacity-40"
+                        >
+                          Mark Failed
+                        </button>
+                        <button
+                          type="button"
+                          disabled={verifyingPayId === pay.id}
+                          onClick={() => void verifyPayment(pay.id, "REJECTED")}
+                          className="cursor-pointer rounded-lg border border-rose-500/40 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-500/10 disabled:opacity-40"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

@@ -80,6 +80,14 @@ export function ContactPage({
     if (prefillBudget) setBudgetInr(String(prefillBudget));
   }, [prefillService, prefillBudget]);
 
+  useEffect(() => {
+    if (!userDefaults) return;
+    setName((prev) => prev || userDefaults.name);
+    setEmail((prev) => prev || userDefaults.email);
+    setPhone((prev) => prev || userDefaults.phone);
+    setCompany((prev) => prev || userDefaults.company);
+  }, [userDefaults]);
+
   const emailVal = getSettingValue(settings, "contact_email", lang, "Mdshahbaz8016252377@gmail.com");
   const phoneVal = getSettingValue(settings, "contact_phone", lang, "+91 8016252377");
   const waVal = getSettingValue(settings, "whatsapp_number", lang, "+91 8016252377");

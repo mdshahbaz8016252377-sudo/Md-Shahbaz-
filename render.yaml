@@ -6,7 +6,7 @@ services:
     branch: main
     buildCommand: npm install --include=dev --include=optional && npm run build
     startCommand: npm run start
-    autoDeploy: true
+    autoDeploy: false
     envVars:
       - key: NODE_ENV
         value: production

@@ -60,6 +60,7 @@ import type {
   InvoiceRecord,
   PaymentRecord,
   PaymentMethod,
+  PaymentSource,
   OfferRecord,
   CouponRecord,
   TestimonialRecord,
@@ -69,6 +70,29 @@ import type {
   ServiceItem,
   PricingPlan,
 } from "./src/types.ts";
+
+function makeOrderId(db: DatabaseSchema): string {
+  const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  for (let i = 0; i < 10; i++) {
+    const suffix = crypto.randomBytes(3).toString("hex").toUpperCase();
+    const candidate = `STL-UPI-${datePart}-${suffix}`;
+    if (!db.payments.some((p) => p.orderId === candidate)) {
+      return candidate;
+    }
+  }
+  return `STL-UPI-${datePart}-${Date.now().toString(36).toUpperCase()}`;
+}
+
+function toPublicPayment(payment: PaymentRecord): PaymentRecord {
+  const { trackingTokenHash: _th, attemptTokenHash: _ah, ...rest } = payment;
+  void _th;
+  void _ah;
+  return {
+    ...rest,
+    orderId: rest.orderId || rest.id,
+    source: rest.source || "CLIENT_PORTAL",
+  };
+}
 
 function enrichInvoice(inv: InvoiceRecord, allPayments: PaymentRecord[]): InvoiceRecord {
   const linked = allPayments.filter((p) => p.invoiceId === inv.id);
@@ -181,6 +205,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
       req.path.startsWith("/api/auth/") ||
       req.path.startsWith("/api/admin/") ||
       req.path.startsWith("/api/client/") ||
+      req.path.startsWith("/api/payments/") ||
       req.path.startsWith("/api/notifications/")
     ) {
       res.setHeader("Cache-Control", "no-store");
@@ -609,7 +634,7 @@ function buildSanitizedBackupPayload(db: DatabaseSchema, exportedBy: string) {
     enquiries: db.enquiries,
     projects: db.projects,
     invoices: db.invoices,
-    payments: db.payments,
+    payments: db.payments.map(toPublicPayment),
     chatbotKb: db.chatbotKb,
     notifications: db.notifications,
     auditLogs: db.auditLogs,
@@ -756,6 +781,14 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   req.authUser = user;
   req.authToken = token;
   next();
+}
+
+function resolveOptionalUser(req: Request, db: DatabaseSchema): StoredUser | null {
+  const token = extractBearerToken(req);
+  if (!token) return null;
+  const session = resolveSession(token);
+  if (!session) return null;
+  return db.users.find((u) => u.id === session.userId && u.isActive) || null;
 }
 
 function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
@@ -1952,7 +1985,7 @@ app.get("/api/client/overview", requireAuth, (req: AuthedRequest, res: Response)
   const invoices = db.invoices
     .filter((i) => i.clientId === uid)
     .map((i) => enrichInvoice(i, db.payments));
-  const payments = db.payments.filter((p) => p.clientId === uid);
+  const payments = db.payments.filter((p) => p.clientId === uid).map(toPublicPayment);
   const enquiries = db.enquiries.filter(
     (e) => e.userId === uid || e.email.toLowerCase() === req.authUser!.email.toLowerCase()
   );
@@ -2137,29 +2170,38 @@ app.post("/api/client/payments", requireAuth, (req: AuthedRequest, res: Response
     return;
   }
   const normalizedUtr = parsed.data.referenceUtr.trim().toUpperCase();
-  const duplicatePay = db.payments.find(
-    (p) =>
-      p.referenceUtr.trim().toUpperCase() === normalizedUtr &&
-      (p.status === "PENDING_VERIFICATION" || p.status === "VERIFIED")
-  );
+  const duplicatePay = normalizedUtr
+    ? db.payments.find(
+        (p) =>
+          p.referenceUtr.trim().toUpperCase() === normalizedUtr &&
+          (p.status === "PENDING_VERIFICATION" || p.status === "VERIFIED")
+      )
+    : undefined;
   if (duplicatePay) {
     res.status(409).json({
       error: "This UTR / transaction reference has already been submitted and cannot be duplicated.",
     });
     return;
   }
-  const payment = {
+  const nowIso = new Date().toISOString();
+  const payment: PaymentRecord = {
     id: makeId("pay"),
+    orderId: makeOrderId(db),
     invoiceId: invoice.id,
     invoiceNumber: invoice.invoiceNumber,
     clientId: invoice.clientId,
     clientName: invoice.clientName,
+    customerEmail: req.authUser!.email,
+    customerPhone: req.authUser!.phone || "",
     amountInr: parsed.data.amountInr,
     method: parsed.data.method as PaymentMethod,
+    source: "CLIENT_PORTAL" as PaymentSource,
+    initiatedAt: nowIso,
+    submittedAt: nowIso,
     referenceUtr: normalizedUtr,
     proofNote: parsed.data.proofNote,
     status: "PENDING_VERIFICATION" as const,
-    paidAt: new Date().toISOString(),
+    paidAt: nowIso,
     verifiedByName: "",
     verifiedAt: "",
     adminRemarks: "",
@@ -2182,11 +2224,432 @@ app.post("/api/client/payments", requireAuth, (req: AuthedRequest, res: Response
     "SUBMIT_PAYMENT_PROOF",
     "PAYMENT",
     payment.id,
-    `UTR ${payment.referenceUtr} for ₹${payment.amountInr}`
+    `${payment.orderId} · UTR ${payment.referenceUtr} for ₹${payment.amountInr}`
   );
   saveDb(db);
-  res.status(201).json({ payment });
+  res.status(201).json({ payment: toPublicPayment(payment) });
 });
+
+// ---------- Traceable Website UPI Payment Endpoints (Strict Pending Verification) ----------
+
+const initiateWebsiteUpiSchema = z.object({
+  amountInr: z.number().int().min(1).max(50_000_000),
+  invoiceNumber: z.string().trim().max(60).optional().default(""),
+  customerName: z.string().trim().max(120).optional().default(""),
+  customerEmail: z.string().trim().max(160).optional().default(""),
+  customerPhone: z.string().trim().max(40).optional().default(""),
+  initiatedApp: z.string().trim().max(60).optional().default("UPI App Chooser"),
+  attemptToken: z.string().trim().max(128).optional().default(""),
+  orderId: z.string().trim().max(60).optional().default(""),
+  trackingToken: z.string().trim().max(128).optional().default(""),
+});
+
+app.post(
+  "/api/payments/upi/initiate",
+  rateLimit("website_upi_initiate", 30, 60_000),
+  (req: Request, res: Response) => {
+    const parsed = initiateWebsiteUpiSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid payment initiation details." });
+      return;
+    }
+
+    const db = loadDb();
+    const authUser = resolveOptionalUser(req, db);
+    const cleanInvoiceNo = parsed.data.invoiceNumber.trim();
+
+    let matchedInvoice: InvoiceRecord | undefined;
+    if (authUser && cleanInvoiceNo) {
+      matchedInvoice = db.invoices.find(
+        (inv) =>
+          inv.invoiceNumber.toLowerCase() === cleanInvoiceNo.toLowerCase() &&
+          (authUser.role === "ADMIN" || inv.clientId === authUser.id)
+      );
+      if (matchedInvoice) {
+        if (matchedInvoice.status === "DRAFT" || matchedInvoice.status === "CANCELLED") {
+          res.status(400).json({ error: "Cannot initiate payment for a draft or cancelled invoice." });
+          return;
+        }
+        const enriched = enrichInvoice(matchedInvoice, db.payments);
+        if (
+          matchedInvoice.status === "PAID" ||
+          (matchedInvoice.totalInr > 0 && (enriched.balanceDueInr ?? matchedInvoice.totalInr) <= 0)
+        ) {
+          res.status(400).json({ error: "This invoice is already fully paid." });
+          return;
+        }
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const attemptHash =
+      parsed.data.attemptToken.trim().length >= 8 ? hashToken(parsed.data.attemptToken.trim()) : "";
+    const trackingHash =
+      parsed.data.trackingToken.trim().length >= 8 ? hashToken(parsed.data.trackingToken.trim()) : "";
+
+    // Idempotency / anti-duplicate payment record check:
+    // Reuse the active unsubmitted PENDING_VERIFICATION Website UPI order for the same session/attempt.
+    let existingPending: PaymentRecord | undefined;
+    if (parsed.data.orderId && trackingHash) {
+      existingPending = db.payments.find(
+        (p) =>
+          p.orderId === parsed.data.orderId &&
+          p.source === "WEBSITE_UPI" &&
+          p.status === "PENDING_VERIFICATION" &&
+          !p.referenceUtr.trim() &&
+          Boolean(p.trackingTokenHash) &&
+          safeEqualStrings(p.trackingTokenHash!, trackingHash)
+      );
+    } else if (attemptHash) {
+      existingPending = db.payments.find(
+        (p) =>
+          p.source === "WEBSITE_UPI" &&
+          p.status === "PENDING_VERIFICATION" &&
+          !p.referenceUtr.trim() &&
+          Boolean(p.attemptTokenHash) &&
+          safeEqualStrings(p.attemptTokenHash!, attemptHash)
+      );
+    }
+
+    if (existingPending) {
+      existingPending.amountInr = parsed.data.amountInr;
+      existingPending.initiatedApp = parsed.data.initiatedApp || existingPending.initiatedApp;
+      existingPending.paidAt = nowIso;
+      if (authUser) {
+        existingPending.clientId = matchedInvoice?.clientId || authUser.id;
+        existingPending.clientName = authUser.name;
+        existingPending.customerEmail = authUser.email;
+        existingPending.customerPhone = authUser.phone || existingPending.customerPhone || "";
+      } else {
+        if (parsed.data.customerName.trim()) {
+          existingPending.clientName = parsed.data.customerName.trim();
+        }
+        if (parsed.data.customerEmail.trim()) {
+          existingPending.customerEmail = parsed.data.customerEmail.trim();
+        }
+        if (parsed.data.customerPhone.trim()) {
+          existingPending.customerPhone = parsed.data.customerPhone.trim();
+        }
+      }
+      if (matchedInvoice) {
+        existingPending.invoiceId = matchedInvoice.id;
+        existingPending.invoiceNumber = matchedInvoice.invoiceNumber;
+      }
+      saveDb(db);
+      res.json({ payment: toPublicPayment(existingPending), deduplicated: true });
+      return;
+    }
+
+    const rawTrackingToken = crypto.randomBytes(24).toString("base64url");
+    const orderId = makeOrderId(db);
+    const resolvedCustomerName =
+      authUser?.name ||
+      parsed.data.customerName.trim() ||
+      (matchedInvoice ? matchedInvoice.clientName : "Website Visitor");
+
+    const payment: PaymentRecord = {
+      id: makeId("pay"),
+      orderId,
+      invoiceId: matchedInvoice?.id || "",
+      invoiceNumber: matchedInvoice
+        ? matchedInvoice.invoiceNumber
+        : cleanInvoiceNo || "DIRECT-WEBSITE-UPI",
+      clientId: matchedInvoice?.clientId || authUser?.id || "",
+      clientName: resolvedCustomerName,
+      customerEmail: authUser?.email || parsed.data.customerEmail.trim(),
+      customerPhone: authUser?.phone || parsed.data.customerPhone.trim(),
+      amountInr: parsed.data.amountInr,
+      method: "UPI",
+      source: "WEBSITE_UPI",
+      initiatedApp: parsed.data.initiatedApp || "UPI App Chooser",
+      initiatedAt: nowIso,
+      submittedAt: "",
+      referenceUtr: "",
+      proofNote: `Initiated via Website UPI (${parsed.data.initiatedApp || "UPI App Chooser"}). Awaiting UTR & bank verification.`,
+      status: "PENDING_VERIFICATION",
+      paidAt: nowIso,
+      verifiedByName: "",
+      verifiedAt: "",
+      adminRemarks: "",
+      trackingTokenHash: hashToken(rawTrackingToken),
+      attemptTokenHash: attemptHash || undefined,
+    };
+
+    db.payments.unshift(payment);
+    addAuditLog(
+      db,
+      resolvedCustomerName,
+      "WEBSITE_UPI_INITIATED",
+      "PAYMENT",
+      payment.id,
+      `${orderId} · ₹${payment.amountInr} (${payment.initiatedApp}) [PENDING_VERIFICATION]`
+    );
+    saveDb(db);
+    res.status(201).json({
+      payment: toPublicPayment(payment),
+      trackingToken: rawTrackingToken,
+    });
+  }
+);
+
+const submitWebsiteUtrSchema = z.object({
+  orderId: z.string().trim().max(60).optional().default(""),
+  trackingToken: z.string().trim().max(128).optional().default(""),
+  referenceUtr: z
+    .string()
+    .trim()
+    .min(6, "Enter a valid UTR / transaction reference (at least 6 characters).")
+    .max(40, "UTR / reference is too long.")
+    .regex(/^[A-Za-z0-9_-]{6,40}$/, "UTR / reference must use letters, digits, '-' or '_' only."),
+  amountInr: z.number().int().min(1).max(50_000_000),
+  invoiceNumber: z.string().trim().max(60).optional().default(""),
+  customerName: z.string().trim().max(120).optional().default(""),
+  customerEmail: z.string().trim().max(160).optional().default(""),
+  customerPhone: z.string().trim().max(40).optional().default(""),
+  proofNote: z.string().trim().max(500).optional().default(""),
+});
+
+app.post(
+  "/api/payments/upi/submit-utr",
+  rateLimit("website_upi_submit_utr", 20, 60_000),
+  (req: Request, res: Response) => {
+    const parsed = submitWebsiteUtrSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid UTR details." });
+      return;
+    }
+
+    const db = loadDb();
+    const authUser = resolveOptionalUser(req, db);
+    const normalizedUtr = parsed.data.referenceUtr.trim().toUpperCase();
+    const nowIso = new Date().toISOString();
+    const cleanOrderId = parsed.data.orderId.trim();
+
+    if (cleanOrderId) {
+      const existing = db.payments.find((p) => p.orderId === cleanOrderId);
+      if (!existing) {
+        res.status(404).json({ error: "Payment order not found." });
+        return;
+      }
+
+      const trackingToken = parsed.data.trackingToken.trim();
+      const tokenMatches = Boolean(
+        trackingToken &&
+          existing.trackingTokenHash &&
+          safeEqualStrings(existing.trackingTokenHash, hashToken(trackingToken))
+      );
+      const userOwnsOrder = Boolean(
+        authUser &&
+          (authUser.role === "ADMIN" || (existing.clientId && existing.clientId === authUser.id))
+      );
+      if (!tokenMatches && !userOwnsOrder) {
+        res.status(403).json({ error: "Not authorized to update this payment order." });
+        return;
+      }
+
+      if (existing.status === "VERIFIED") {
+        res.status(400).json({ error: "This payment order is already verified." });
+        return;
+      }
+
+      const existingUtr = existing.referenceUtr.trim().toUpperCase();
+      if (existingUtr && existingUtr === normalizedUtr) {
+        res.status(409).json({
+          error: "This UTR / transaction reference has already been submitted for this order.",
+        });
+        return;
+      }
+      if (existingUtr && existing.status === "PENDING_VERIFICATION") {
+        res.status(409).json({
+          error: "A UTR is already attached to this pending order. Start a new payment for a different transfer.",
+        });
+        return;
+      }
+
+      const duplicateOther = db.payments.find(
+        (p) =>
+          p.id !== existing.id &&
+          p.referenceUtr.trim().toUpperCase() === normalizedUtr &&
+          (p.status === "PENDING_VERIFICATION" || p.status === "VERIFIED")
+      );
+      if (duplicateOther) {
+        res.status(409).json({
+          error: "This UTR / transaction reference has already been submitted and cannot be duplicated.",
+        });
+        return;
+      }
+
+      existing.referenceUtr = normalizedUtr;
+      existing.amountInr = parsed.data.amountInr;
+      existing.status = "PENDING_VERIFICATION";
+      existing.submittedAt = nowIso;
+      existing.paidAt = nowIso;
+      if (parsed.data.customerName.trim() && !authUser) {
+        existing.clientName = parsed.data.customerName.trim();
+      }
+      if (parsed.data.customerEmail.trim() && !authUser) {
+        existing.customerEmail = parsed.data.customerEmail.trim();
+      }
+      if (parsed.data.customerPhone.trim() && !authUser) {
+        existing.customerPhone = parsed.data.customerPhone.trim();
+      }
+      if (parsed.data.proofNote.trim()) {
+        existing.proofNote = parsed.data.proofNote.trim();
+      }
+
+      for (const adm of db.users.filter((u) => u.role === "ADMIN")) {
+        addNotification(
+          db,
+          adm.id,
+          `Website UPI UTR Submitted: ${existing.orderId}`,
+          `वेबसाइट UPI UTR प्राप्त: ${existing.orderId}`,
+          `${existing.clientName} submitted UTR ${normalizedUtr} for ₹${existing.amountInr.toLocaleString("en-IN")} (${existing.invoiceNumber}).`,
+          `${existing.clientName} ने ₹${existing.amountInr.toLocaleString("en-IN")} के लिए UTR ${normalizedUtr} जमा किया।`
+        );
+      }
+      addAuditLog(
+        db,
+        existing.clientName,
+        "SUBMIT_WEBSITE_UPI_UTR",
+        "PAYMENT",
+        existing.id,
+        `${existing.orderId} · UTR ${normalizedUtr} for ₹${existing.amountInr}`
+      );
+      saveDb(db);
+      res.json({ payment: toPublicPayment(existing) });
+      return;
+    }
+
+    // Direct QR / manual transfer submission without prior intent-click orderId
+    const duplicatePay = db.payments.find(
+      (p) =>
+        p.referenceUtr.trim().toUpperCase() === normalizedUtr &&
+        (p.status === "PENDING_VERIFICATION" || p.status === "VERIFIED")
+    );
+    if (duplicatePay) {
+      res.status(409).json({
+        error: "This UTR / transaction reference has already been submitted and cannot be duplicated.",
+      });
+      return;
+    }
+
+    const cleanInvoiceNo = parsed.data.invoiceNumber.trim();
+    let matchedInvoice: InvoiceRecord | undefined;
+    if (authUser && cleanInvoiceNo) {
+      matchedInvoice = db.invoices.find(
+        (inv) =>
+          inv.invoiceNumber.toLowerCase() === cleanInvoiceNo.toLowerCase() &&
+          (authUser.role === "ADMIN" || inv.clientId === authUser.id)
+      );
+      if (matchedInvoice) {
+        if (matchedInvoice.status === "DRAFT" || matchedInvoice.status === "CANCELLED") {
+          res.status(400).json({ error: "Cannot submit payment for a draft or cancelled invoice." });
+          return;
+        }
+        const enriched = enrichInvoice(matchedInvoice, db.payments);
+        if (
+          matchedInvoice.status === "PAID" ||
+          (matchedInvoice.totalInr > 0 && (enriched.balanceDueInr ?? matchedInvoice.totalInr) <= 0)
+        ) {
+          res.status(400).json({ error: "This invoice is already fully paid." });
+          return;
+        }
+      }
+    }
+
+    const rawTrackingToken = crypto.randomBytes(24).toString("base64url");
+    const orderId = makeOrderId(db);
+    const resolvedCustomerName =
+      authUser?.name ||
+      parsed.data.customerName.trim() ||
+      (matchedInvoice ? matchedInvoice.clientName : "Website Visitor");
+
+    const payment: PaymentRecord = {
+      id: makeId("pay"),
+      orderId,
+      invoiceId: matchedInvoice?.id || "",
+      invoiceNumber: matchedInvoice
+        ? matchedInvoice.invoiceNumber
+        : cleanInvoiceNo || "DIRECT-WEBSITE-UPI",
+      clientId: matchedInvoice?.clientId || authUser?.id || "",
+      clientName: resolvedCustomerName,
+      customerEmail: authUser?.email || parsed.data.customerEmail.trim(),
+      customerPhone: authUser?.phone || parsed.data.customerPhone.trim(),
+      amountInr: parsed.data.amountInr,
+      method: "UPI",
+      source: "WEBSITE_UPI",
+      initiatedApp: "Official QR / Direct UPI",
+      initiatedAt: nowIso,
+      submittedAt: nowIso,
+      referenceUtr: normalizedUtr,
+      proofNote:
+        parsed.data.proofNote.trim() ||
+        "Submitted from Website UPI Payment page; awaiting admin bank verification.",
+      status: "PENDING_VERIFICATION",
+      paidAt: nowIso,
+      verifiedByName: "",
+      verifiedAt: "",
+      adminRemarks: "",
+      trackingTokenHash: hashToken(rawTrackingToken),
+    };
+
+    db.payments.unshift(payment);
+    for (const adm of db.users.filter((u) => u.role === "ADMIN")) {
+      addNotification(
+        db,
+        adm.id,
+        `Website UPI Payment Submitted: ${orderId}`,
+        `वेबसाइट UPI भुगतान प्राप्त: ${orderId}`,
+        `${resolvedCustomerName} submitted UTR ${normalizedUtr} for ₹${payment.amountInr.toLocaleString("en-IN")}.`,
+        `${resolvedCustomerName} ने ₹${payment.amountInr.toLocaleString("en-IN")} के लिए UTR ${normalizedUtr} जमा किया।`
+      );
+    }
+    addAuditLog(
+      db,
+      resolvedCustomerName,
+      "SUBMIT_WEBSITE_UPI_UTR",
+      "PAYMENT",
+      payment.id,
+      `${orderId} · UTR ${normalizedUtr} for ₹${payment.amountInr}`
+    );
+    saveDb(db);
+    res.status(201).json({
+      payment: toPublicPayment(payment),
+      trackingToken: rawTrackingToken,
+    });
+  }
+);
+
+app.get(
+  "/api/payments/upi/order/:orderId",
+  rateLimit("website_upi_order_status", 60, 60_000),
+  (req: Request, res: Response) => {
+    const db = loadDb();
+    const payment = db.payments.find((p) => p.orderId === req.params.orderId);
+    if (!payment) {
+      res.status(404).json({ error: "Payment order not found." });
+      return;
+    }
+
+    const authUser = resolveOptionalUser(req, db);
+    const trackingToken = String(req.headers["x-tracking-token"] || "").trim();
+    const tokenMatches = Boolean(
+      trackingToken &&
+        payment.trackingTokenHash &&
+        safeEqualStrings(payment.trackingTokenHash, hashToken(trackingToken))
+    );
+    const userOwnsOrder = Boolean(
+      authUser && (authUser.role === "ADMIN" || (payment.clientId && payment.clientId === authUser.id))
+    );
+
+    if (!tokenMatches && !userOwnsOrder) {
+      res.status(403).json({ error: "Not authorized to inspect this payment order." });
+      return;
+    }
+
+    res.json({ payment: toPublicPayment(payment) });
+  }
+);
 
 app.post("/api/notifications/:id/read", requireAuth, (req: AuthedRequest, res: Response) => {
   const db = loadDb();
@@ -2283,7 +2746,7 @@ app.get("/api/admin/overview", requireAdmin, (req: AuthedRequest, res: Response)
     enquiries: db.enquiries,
     projects: db.projects,
     invoices: db.invoices.map((i) => enrichInvoice(i, db.payments)),
-    payments: db.payments,
+    payments: db.payments.map(toPublicPayment),
     chatbotKb: db.chatbotKb,
     notifications: db.notifications
       .filter((n) => n.userId === uid || n.userId === "ALL")
@@ -6373,29 +6836,38 @@ app.post("/api/admin/payments", requireAdmin, (req: AuthedRequest, res: Response
     return;
   }
   const normalizedUtr = parsed.data.referenceUtr.trim().toUpperCase();
-  const duplicatePay = db.payments.find(
-    (p) =>
-      p.referenceUtr.trim().toUpperCase() === normalizedUtr &&
-      (p.status === "PENDING_VERIFICATION" || p.status === "VERIFIED")
-  );
+  const duplicatePay = normalizedUtr
+    ? db.payments.find(
+        (p) =>
+          p.referenceUtr.trim().toUpperCase() === normalizedUtr &&
+          (p.status === "PENDING_VERIFICATION" || p.status === "VERIFIED")
+      )
+    : undefined;
   if (duplicatePay) {
     res.status(409).json({
       error: "A pending or verified payment with this UTR / reference already exists.",
     });
     return;
   }
-  const payment = {
+  const nowIso = new Date().toISOString();
+  const payment: PaymentRecord = {
     id: makeId("pay"),
+    orderId: makeOrderId(db),
     invoiceId: invoice.id,
     invoiceNumber: invoice.invoiceNumber,
     clientId: invoice.clientId,
     clientName: invoice.clientName,
+    customerEmail: invoice.clientEmail || "",
+    customerPhone: "",
     amountInr: parsed.data.amountInr,
     method: parsed.data.method as PaymentMethod,
+    source: "ADMIN_MANUAL" as PaymentSource,
+    initiatedAt: nowIso,
+    submittedAt: nowIso,
     referenceUtr: normalizedUtr,
     proofNote: parsed.data.proofNote,
     status: "PENDING_VERIFICATION" as const,
-    paidAt: new Date().toISOString(),
+    paidAt: nowIso,
     verifiedByName: "",
     verifiedAt: "",
     adminRemarks: "Recorded by admin; awaiting explicit verification.",
@@ -6415,17 +6887,18 @@ app.post("/api/admin/payments", requireAdmin, (req: AuthedRequest, res: Response
     "ADMIN_RECORD_PAYMENT",
     "PAYMENT",
     payment.id,
-    `${invoice.invoiceNumber} ₹${payment.amountInr} (${payment.method}) Ref ${payment.referenceUtr} [PENDING_VERIFICATION]`
+    `${payment.orderId} · ${invoice.invoiceNumber} ₹${payment.amountInr} (${payment.method}) Ref ${payment.referenceUtr} [PENDING_VERIFICATION]`
   );
   saveDb(db);
-  res.status(201).json({ payment, invoice: enrichInvoice(invoice, db.payments) });
+  res.status(201).json({ payment: toPublicPayment(payment), invoice: enrichInvoice(invoice, db.payments) });
 });
 
-// Admin: Verify or Reject Manual Payment Proof
+// Admin: Verify, Mark Failed, or Reject Payment Proof
 app.patch("/api/admin/payments/:id/verify", requireAdmin, (req: AuthedRequest, res: Response) => {
   const schema = z.object({
-    decision: z.enum(["VERIFIED", "REJECTED"]),
+    decision: z.enum(["VERIFIED", "REJECTED", "FAILED"]),
     adminRemarks: z.string().trim().max(400).optional().default(""),
+    referenceUtr: z.string().trim().max(40).optional().default(""),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -6438,13 +6911,42 @@ app.patch("/api/admin/payments/:id/verify", requireAdmin, (req: AuthedRequest, r
     res.status(404).json({ error: "Payment record not found." });
     return;
   }
-  const invoice = db.invoices.find((i) => i.id === payment.invoiceId);
+
+  if (parsed.data.referenceUtr && !payment.referenceUtr.trim()) {
+    const suppliedUtr = parsed.data.referenceUtr.trim().toUpperCase();
+    if (suppliedUtr.length < 4 || !/^[A-Za-z0-9_-]{4,40}$/.test(suppliedUtr)) {
+      res.status(400).json({ error: "UTR / transaction reference must be 4–40 alphanumeric characters." });
+      return;
+    }
+    const duplicateSupplied = db.payments.find(
+      (p) =>
+        p.id !== payment.id &&
+        p.referenceUtr.trim().toUpperCase() === suppliedUtr &&
+        (p.status === "PENDING_VERIFICATION" || p.status === "VERIFIED")
+    );
+    if (duplicateSupplied) {
+      res.status(409).json({
+        error: "Another pending or verified payment already uses this UTR / transaction reference.",
+      });
+      return;
+    }
+    payment.referenceUtr = suppliedUtr;
+    payment.submittedAt = payment.submittedAt || new Date().toISOString();
+  }
+
+  const invoice = payment.invoiceId ? db.invoices.find((i) => i.id === payment.invoiceId) : undefined;
   if (parsed.data.decision === "VERIFIED") {
     if (invoice && invoice.status === "CANCELLED") {
       res.status(400).json({ error: "Cannot verify a payment for a cancelled invoice." });
       return;
     }
     const normalizedUtr = payment.referenceUtr.trim().toUpperCase();
+    if (!normalizedUtr) {
+      res.status(400).json({
+        error: "Cannot verify payment without a UTR / bank transaction reference.",
+      });
+      return;
+    }
     const otherVerified = db.payments.find(
       (p) =>
         p.id !== payment.id &&
@@ -6469,24 +6971,32 @@ app.patch("/api/admin/payments/:id/verify", requireAdmin, (req: AuthedRequest, r
     invoice.updatedAt = new Date().toISOString();
   }
 
-  addNotification(
-    db,
-    payment.clientId,
-    `Payment ${parsed.data.decision}: ${payment.invoiceNumber}`,
-    `भुगतान ${parsed.data.decision === "VERIFIED" ? "सत्यापित" : "अस्वीकृत"}: ${payment.invoiceNumber}`,
-    `UTR ${payment.referenceUtr} (₹${payment.amountInr.toLocaleString("en-IN")}) was marked ${parsed.data.decision}.`,
-    `UTR ${payment.referenceUtr} (₹${payment.amountInr.toLocaleString("en-IN")}) की स्थिति: ${parsed.data.decision}।`
-  );
+  const statusLabelHi =
+    parsed.data.decision === "VERIFIED"
+      ? "सत्यापित"
+      : parsed.data.decision === "FAILED"
+        ? "असफल"
+        : "अस्वीकृत";
+  if (payment.clientId) {
+    addNotification(
+      db,
+      payment.clientId,
+      `Payment ${parsed.data.decision}: ${payment.invoiceNumber || payment.orderId || payment.id}`,
+      `भुगतान ${statusLabelHi}: ${payment.invoiceNumber || payment.orderId || payment.id}`,
+      `${payment.referenceUtr ? `UTR ${payment.referenceUtr} ` : ""}(₹${payment.amountInr.toLocaleString("en-IN")}) was marked ${parsed.data.decision}.`,
+      `${payment.referenceUtr ? `UTR ${payment.referenceUtr} ` : ""}(₹${payment.amountInr.toLocaleString("en-IN")}) की स्थिति: ${statusLabelHi}।`
+    );
+  }
   addAuditLog(
     db,
     req.authUser!.name,
     `PAYMENT_${parsed.data.decision}`,
     "PAYMENT",
     payment.id,
-    `${payment.invoiceNumber} UTR ${payment.referenceUtr} (₹${payment.amountInr})${parsed.data.adminRemarks ? ` — ${parsed.data.adminRemarks}` : ""}`
+    `${payment.orderId || payment.id} · ${payment.invoiceNumber} ${payment.referenceUtr ? `UTR ${payment.referenceUtr} ` : ""}(₹${payment.amountInr})${parsed.data.adminRemarks ? ` — ${parsed.data.adminRemarks}` : ""}`
   );
   saveDb(db);
-  res.json({ payment, invoice: invoice ? enrichInvoice(invoice, db.payments) : undefined });
+  res.json({ payment: toPublicPayment(payment), invoice: invoice ? enrichInvoice(invoice, db.payments) : undefined });
 });
 
 // Admin: Broadcast or Targeted Notification

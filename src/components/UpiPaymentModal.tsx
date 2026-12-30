@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Download, ExternalLink, ShieldCheck, X } from "lucide-react";
 import type { Language, SiteSetting } from "../types";
-import { formatINR, getSettingValue, isSettingEnabled, pick, safeAssetOrHttpUrl, safeUpiHref } from "../lib/format";
+import { copyTextSafely, formatINR, getSettingValue, isPlaceholderText, isSettingEnabled, pick, safeAssetOrHttpUrl, safeUpiHref } from "../lib/format";
 
 interface UpiPaymentModalProps {
   lang: Language;
@@ -26,9 +26,13 @@ export function UpiPaymentModal({
   const [copiedUpi, setCopiedUpi] = useState(false);
   const [qrFailed, setQrFailed] = useState(false);
   const upiId = getSettingValue(settings, "upi_id", lang, "8016252377@ybl").trim();
-  const upiPayeeName = getSettingValue(settings, "brand_name", "en", "SHAHBAZ TECH LABS");
+  const upiPayeeName = getSettingValue(settings, "owner_name", "en", "MD SHAHBAZ");
+  const refBrandName = getSettingValue(settings, "brand_name", "en", "SHAHBAZ TECH LABS");
   const upiEnabled = isSettingEnabled(settings, "upi_enabled", true);
   const upiInstructions = getSettingValue(settings, "upi_instructions", lang, "");
+  const rawBankDetails = getSettingValue(settings, "bank_details", lang, "").trim();
+  const bankDetails =
+    rawBankDetails && !isPlaceholderText(rawBankDetails) ? rawBankDetails : "";
 
   const qrSetting = settings.find((s) => s.key === "upi_qr_image");
   const qrRaw = qrSetting ? qrSetting.valueEn.trim() : "";
@@ -40,10 +44,13 @@ export function UpiPaymentModal({
 
   const cleanInvoiceRef = invoiceNumber?.trim() || "";
   const refNote = cleanInvoiceRef
-    ? `Invoice ${cleanInvoiceRef} - ${upiPayeeName}`
-    : `Payment to ${upiPayeeName}`;
+    ? `Invoice ${cleanInvoiceRef} - ${refBrandName}`
+    : `Payment to ${refBrandName}`;
 
   const upiLink = safeUpiHref(upiId, amountInr, upiPayeeName, refNote);
+  const upiLinkNoAmount = safeUpiHref(upiId, amountInr, upiPayeeName, refNote, undefined, {
+    includeAmount: false,
+  });
 
   const fallbackQrDataUrl = upiLink
     ? `https://api.qrserver.com/v1/create-qr-code/?size=260x260&data=${encodeURIComponent(upiLink)}`
@@ -114,10 +121,18 @@ export function UpiPaymentModal({
             <button
               type="button"
               onClick={() => {
-                void navigator.clipboard?.writeText(upiId);
-                setCopiedUpi(true);
-                onMessage("UPI ID copied to clipboard.");
-                setTimeout(() => setCopiedUpi(false), 3000);
+                void copyTextSafely(upiId).then((ok) => {
+                  if (ok) {
+                    setCopiedUpi(true);
+                    onMessage(pick(lang, "UPI ID copied to clipboard.", "UPI ID कॉपी हो गई।"));
+                    setTimeout(() => setCopiedUpi(false), 3000);
+                  } else {
+                    onMessage(
+                      pick(lang, `Please copy UPI ID manually: ${upiId}`, `कृपया UPI ID स्वयं कॉपी करें: ${upiId}`),
+                      true
+                    );
+                  }
+                });
               }}
               className="cursor-pointer rounded-lg border border-[#00D4FF]/40 bg-[#00D4FF]/10 px-3 py-1.5 font-medium text-[#00D4FF] hover:bg-[#00D4FF]/20"
             >
@@ -177,6 +192,36 @@ export function UpiPaymentModal({
               <Download className="h-4 w-4" />
               {pick(lang, "QR Unavailable", "QR अनुपलब्ध")}
             </button>
+          )}
+        </div>
+
+        {upiEnabled && upiLinkNoAmount && (
+          <div className="text-center">
+            <a
+              href={upiLinkNoAmount}
+              className="inline-flex cursor-pointer items-center justify-center text-[11px] font-medium text-[#00D4FF] underline hover:text-[#C4B5FD]"
+            >
+              {pick(
+                lang,
+                "App blocked pre-filled amount? Open UPI app and enter amount manually",
+                "ऐप ने पूर्व-निर्धारित राशि रोकी? UPI ऐप खोलें और राशि स्वयं दर्ज करें"
+              )}
+            </a>
+          </div>
+        )}
+
+        <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 p-3 text-[11px] leading-relaxed text-amber-200/90 space-y-1">
+          <p>
+            {pick(
+              lang,
+              `If Paytm, PhonePe, or another UPI app declines the payment for security reasons, copy ${upiId}, open your UPI app directly, choose 'To UPI ID', enter ${formatINR(amountInr)} manually, or scan the Official QR above.`,
+              `यदि Paytm, PhonePe या कोई UPI ऐप सुरक्षा कारणों से भुगतान अस्वीकार करे, तो ${upiId} कॉपी करें, सीधे अपना UPI ऐप खोलें, 'To UPI ID' चुनें और ${formatINR(amountInr)} दर्ज करें, या ऊपर दिया QR स्कैन करें।`
+            )}
+          </p>
+          {bankDetails && (
+            <p className="font-mono text-amber-100">
+              {pick(lang, "Bank Transfer:", "बैंक ट्रांसफर:")} {bankDetails}
+            </p>
           )}
         </div>
 

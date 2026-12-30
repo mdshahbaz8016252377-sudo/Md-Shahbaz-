@@ -19,6 +19,33 @@ export function formatDate(iso: string): string {
   });
 }
 
+export function formatDateTime(iso: string): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  });
+}
+
+export function formatPaymentSource(source: string | undefined, lang: Language): string {
+  if (source === "WEBSITE_UPI") {
+    return pick(lang, "Website UPI", "वेबसाइट UPI");
+  }
+  if (source === "ADMIN_MANUAL") {
+    return pick(lang, "Admin Manual", "एडमिन मैन्युअल");
+  }
+  if (source === "CLIENT_PORTAL") {
+    return pick(lang, "Client Portal", "क्लाइंट पोर्टल");
+  }
+  return pick(lang, "Client Portal", "क्लाइंट पोर्टल");
+}
+
 export function pick(lang: Language, en: string, hi: string): string {
   return lang === "hi" && hi.trim() ? hi : en;
 }
@@ -103,7 +130,7 @@ function toAsciiUpiText(value: string, fallback: string, maxLen = 50): string {
     .replace(/[\u2013\u2014]/g, "-")
     .replace(/#/g, "")
     .replace(/[^\x20-\x7E]/g, " ")
-    .replace(/[^A-Za-z0-9 .,:()/-]/g, " ")
+    .replace(/[^A-Za-z0-9 .-]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
   const safe = normalized || fallback;
@@ -183,6 +210,35 @@ export function getUpiDirectLinks(
   };
 }
 
+export async function copyTextSafely(text: string): Promise<boolean> {
+  if (!text) return false;
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall back to execCommand below when Clipboard API is blocked in WebViews/non-HTTPS contexts.
+  }
+  if (typeof document === "undefined") return false;
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    textarea.style.pointerEvents = "none";
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export function isSettingEnabled(
   settings: SiteSetting[],
   key: string,
@@ -221,6 +277,7 @@ export const STATUS_LABELS: Record<string, { en: string; hi: string; tone: strin
     tone: "text-amber-300",
   },
   VERIFIED: { en: "Verified", hi: "सत्यापित", tone: "text-emerald-400" },
+  FAILED: { en: "Failed", hi: "असफल", tone: "text-orange-400" },
   REJECTED: { en: "Rejected", hi: "अस्वीकृत", tone: "text-rose-400" },
 };
 

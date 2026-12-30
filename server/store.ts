@@ -333,6 +333,7 @@ function startBackgroundMongoReconnect(mongoUri: string, overrideDelayMs?: numbe
       if (isProduction || !atlasWhitelistNoticeLogged) {
         console.log(`Background reconnect attempt #${reconnectAttempts}: connecting to MongoDB Atlas...`);
       }
+      const dbName = process.env.MONGODB_DB_NAME?.trim();
       await mongoose.connect(mongoUri, {
         serverSelectionTimeoutMS: 10000,
         connectTimeoutMS: 10000,
@@ -340,6 +341,7 @@ function startBackgroundMongoReconnect(mongoUri: string, overrideDelayMs?: numbe
         family: 4,
         maxPoolSize: 10,
         retryWrites: true,
+        ...(dbName ? { dbName } : {}),
       });
       mongoConnected = true;
       reconnectAttempts = 0;
@@ -410,6 +412,7 @@ export async function initDatabaseConnection(): Promise<void> {
   isConnectingMongo = true;
   try {
     console.log("Connecting to MongoDB Atlas in background...");
+    const dbName = process.env.MONGODB_DB_NAME?.trim();
     await mongoose.connect(mongoUri, {
       serverSelectionTimeoutMS: 10000,
       connectTimeoutMS: 10000,
@@ -417,6 +420,7 @@ export async function initDatabaseConnection(): Promise<void> {
       family: 4,
       maxPoolSize: 10,
       retryWrites: true,
+      ...(dbName ? { dbName } : {}),
     });
     mongoConnected = true;
     atlasWhitelistNoticeLogged = false;

@@ -905,7 +905,7 @@ export function AdminDashboardPage({
           </div>
         </aside>
 
-        <div className="lg:col-span-9 space-y-6">
+        <div className="min-w-0 lg:col-span-9 space-y-6">
           {feedback && (
             <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200">
               {feedback}
@@ -1986,7 +1986,7 @@ export function AdminDashboardPage({
         >
           <form
             onSubmit={saveEditProject}
-            className="w-full max-w-lg rounded-2xl border border-white/15 bg-[#0C0E18] p-6 space-y-4"
+            className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl border border-white/15 bg-[#0C0E18] p-6 space-y-4"
           >
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <h3 className="font-display text-base font-semibold text-[#F4F6FB]">
@@ -2072,7 +2072,7 @@ export function AdminDashboardPage({
         >
           <form
             onSubmit={saveEditMilestone}
-            className="w-full max-w-md rounded-2xl border border-white/15 bg-[#0C0E18] p-6 space-y-4"
+            className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-white/15 bg-[#0C0E18] p-6 space-y-4"
           >
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <h3 className="font-display text-base font-semibold text-[#F4F6FB]">
