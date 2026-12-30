@@ -241,6 +241,8 @@ export function DigitalBusinessCardSection({
                     src={founderPhoto!}
                     alt={`${owner} — ${designation}, ${brand}`}
                     referrerPolicy="no-referrer"
+                    loading="lazy"
+                    decoding="async"
                     onError={() => setPhotoLoadError(true)}
                     className="h-full w-full bg-[#E9EEF5] object-cover object-top transition-transform duration-300 hover:scale-[1.02]"
                   />
@@ -284,6 +286,8 @@ export function DigitalBusinessCardSection({
                       src={brandLogo}
                       alt={`${brand} Logo`}
                       referrerPolicy="no-referrer"
+                      loading="lazy"
+                      decoding="async"
                       className="h-12 w-[58px] shrink-0 rounded-xl border border-[#D4AF37]/45 bg-[#040720] object-contain shadow-sm"
                     />
                     <div className="min-w-0">
@@ -397,7 +401,7 @@ export function DigitalBusinessCardSection({
                     type="button"
                     disabled={exportingFormat !== null}
                     onClick={() => void handleExport("png")}
-                    className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 whitespace-nowrap shrink-0 rounded-lg bg-[#00D4FF] px-4 py-2 text-xs font-bold text-[#05050A] transition-all duration-150 hover:-translate-y-0.5 hover:opacity-90 disabled:opacity-50 focus-electric sm:text-sm"
+                    className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#00D4FF] px-4 py-2 text-center text-xs font-bold text-[#05050A] transition-all duration-150 hover:-translate-y-0.5 hover:opacity-90 disabled:opacity-50 focus-electric sm:shrink-0 sm:whitespace-nowrap sm:text-sm"
                   >
                     <Download className="h-4 w-4 shrink-0" />
                     <span>

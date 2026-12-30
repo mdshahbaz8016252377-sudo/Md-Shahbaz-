@@ -236,6 +236,7 @@ export function ProjectDetailPage({
                   src={activeImage}
                   alt={`${title} screenshot ${activeIdx + 1}`}
                   referrerPolicy="no-referrer"
+                  decoding="async"
                   onError={() =>
                     setFailedUrls((prev) => ({ ...prev, [activeImage]: true }))
                   }
@@ -311,6 +312,8 @@ export function ProjectDetailPage({
                       src={src}
                       alt={`Thumbnail ${idx + 1}`}
                       referrerPolicy="no-referrer"
+                      loading="lazy"
+                      decoding="async"
                       className="h-full w-full object-cover"
                     />
                   </button>
@@ -448,6 +451,8 @@ export function ProjectDetailPage({
                         src={relThumb}
                         alt={pick(lang, rel.titleEn, rel.titleHi)}
                         referrerPolicy="no-referrer"
+                        loading="lazy"
+                        decoding="async"
                         className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                       />
                     ) : (

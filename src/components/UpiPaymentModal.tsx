@@ -54,10 +54,10 @@ export function UpiPaymentModal({
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm sm:p-4"
     >
-      <div className="w-full max-w-md rounded-2xl border border-[#00D4FF]/40 bg-[#0C0E18] p-6 shadow-2xl space-y-6">
-        <div className="flex items-center justify-between border-b border-white/10 pb-4">
+      <div className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-[#00D4FF]/40 bg-[#0C0E18] p-4 shadow-2xl space-y-4 sm:p-6 sm:space-y-6">
+        <div className="flex items-start justify-between gap-2 border-b border-white/10 pb-4">
           <div>
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#00D4FF]">
               <ShieldCheck className="h-4 w-4 text-emerald-400" />
@@ -77,8 +77,8 @@ export function UpiPaymentModal({
           </button>
         </div>
 
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-white/10 bg-[#05050A] p-5 text-center space-y-3">
-          <div className="relative aspect-square w-52 overflow-hidden rounded-xl border border-white/20 bg-white p-2.5 shadow-lg">
+        <div className="flex flex-col items-center justify-center rounded-2xl border border-white/10 bg-[#05050A] p-4 text-center space-y-3 sm:p-5">
+          <div className="relative aspect-square w-44 overflow-hidden rounded-xl border border-white/20 bg-white p-2.5 shadow-lg sm:w-52">
             <img
               src={activeQrSrc}
               alt="UPI QR Code"
@@ -99,10 +99,10 @@ export function UpiPaymentModal({
         </div>
 
         <div className="space-y-3 text-xs">
-          <div className="flex items-center justify-between rounded-xl border border-white/10 bg-[#05050A] px-4 py-3">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#05050A] px-3.5 py-3 sm:px-4">
+            <div className="min-w-0">
               <p className="text-[#98A0B8]">{pick(lang, "Merchant UPI ID", "मर्चेंट UPI आईडी")}</p>
-              <p className="font-mono font-semibold text-[#F4F6FB]">{upiId}</p>
+              <p className="break-all font-mono font-semibold text-[#F4F6FB]">{upiId}</p>
             </div>
             <button
               type="button"

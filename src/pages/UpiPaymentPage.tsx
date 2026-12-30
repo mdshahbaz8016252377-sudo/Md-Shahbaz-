@@ -380,9 +380,9 @@ export function UpiPaymentPage({
         )}
 
         {/* Two Columns: Option 1 (UPI Apps) vs Option 2 (QR Code) */}
-        <div className="grid gap-6 p-6 sm:p-8 lg:grid-cols-2">
+        <div className="grid gap-6 p-4 sm:p-8 lg:grid-cols-2">
           {/* OPTION 1: Pay using UPI Apps (Android Intent Chooser) */}
-          <div className="flex flex-col justify-between rounded-xl border border-white/10 bg-[#05050A] p-6 space-y-5">
+          <div className="flex flex-col justify-between rounded-xl border border-white/10 bg-[#05050A] p-4 space-y-5 sm:p-6">
             <div className="space-y-3">
               <div className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-[#00D4FF]/30 bg-[#00D4FF]/10 text-[#00D4FF]">
                 <Smartphone className="h-6 w-6" />
@@ -403,19 +403,19 @@ export function UpiPaymentPage({
 
             {/* Payee Details Card */}
             <div className="space-y-2 rounded-xl border border-white/10 bg-[#0C0E18] p-3.5 text-xs">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[#98A0B8]">{pick(lang, "Payee Name:", "प्राप्तकर्ता:")}</span>
                 <span className="font-semibold text-[#F4F6FB]">{brandName}</span>
               </div>
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[#98A0B8]">{pick(lang, "UPI ID:", "UPI आईडी:")}</span>
-                <span className="font-mono font-semibold text-[#00D4FF]">{upiId}</span>
+                <span className="break-all font-mono font-semibold text-[#00D4FF]">{upiId}</span>
               </div>
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[#98A0B8]">{pick(lang, "Amount:", "राशि:")}</span>
                 <span className="font-mono font-bold text-emerald-400">{formatINR(numericAmount)}</span>
               </div>
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[#98A0B8]">{pick(lang, "Ref / Note:", "संदर्भ नोट:")}</span>
                 <span className="font-mono text-[#F4F6FB] truncate max-w-[170px]">{refNote}</span>
               </div>
@@ -429,7 +429,7 @@ export function UpiPaymentPage({
                   target="_self"
                   rel="noopener noreferrer"
                   onClick={() => handleIntentClick("UPI App Chooser")}
-                  className="w-full inline-flex min-h-[50px] cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#00D4FF] via-[#00B4D8] to-[#0090FF] px-6 text-sm font-bold text-[#05050A] shadow-lg shadow-[#00D4FF]/20 transition-all hover:brightness-110 active:scale-[0.98]"
+                  className="w-full inline-flex min-h-[50px] cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#00D4FF] via-[#00B4D8] to-[#0090FF] px-4 py-2.5 text-center text-sm font-bold leading-snug text-[#05050A] shadow-lg shadow-[#00D4FF]/20 transition-all hover:brightness-110 active:scale-[0.98] sm:px-6"
                 >
                   <ExternalLink className="h-4 w-4 shrink-0" />
                   <span>

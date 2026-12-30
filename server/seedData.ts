@@ -531,8 +531,8 @@ export function createInitialCmsSections(): CmsSection[] {
       isVisible: true,
       titleEn: "Open-Source Technology Stack",
       titleHi: "ओपन-सोर्स टेक्नोलॉजी स्टैक",
-      subtitleEn: "React, TypeScript, Tailwind CSS, Node.js, Express, SQLite / PostgreSQL.",
-      subtitleHi: "React, TypeScript, Tailwind CSS, Node.js, Express, SQLite / PostgreSQL।",
+      subtitleEn: "React, TypeScript, Tailwind CSS, Node.js, Express, File JSON / MongoDB Atlas.",
+      subtitleHi: "React, TypeScript, Tailwind CSS, Node.js, Express, File JSON / MongoDB Atlas।",
       bodyEn: "Selected for long-term maintainability, zero license fees, and smooth deployment portability across free and commercial hosting tiers.",
       bodyHi: "दीर्घकालिक रखरखाव, शून्य लाइसेंस शुल्क और आसान डिप्लॉयमेंट पोर्टेबिलिटी के लिए चुना गया स्टैक।",
       ctaLabelEn: "Start a Build",
@@ -1107,13 +1107,14 @@ export function createInitialPages(): CmsPage[] {
       navLabelHi: "होम",
       showInNav: true,
       sortOrder: 1,
-      metaTitleEn: "SHAHBAZ TECH LABS — Innovating Ideas. Building the Future.",
-      metaTitleHi: "शहबाज़ टेक लैब्स — विचारों में नवाचार। भविष्य का निर्माण।",
+      metaTitleEn: "SHAHBAZ TECH LABS | Web Development Agency in India",
+      metaTitleHi: "शहबाज़ टेक लैब्स | भारत में वेब डेवलपमेंट एजेंसी",
       metaDescriptionEn:
-        "Web development agency led by MD SHAHBAZ (Founder & CEO). Bilingual English/Hindi websites, interactive demos, client portal, CRM, and INR billing.",
+        "Innovating Ideas. Building the Future. Web development agency in Asansol, India building responsive websites, bilingual CMS, client portals, and INR billing.",
       metaDescriptionHi:
-        "मो. शहबाज़ (संस्थापक एवं सीईओ) के नेतृत्व में वेब डेवलपमेंट एजेंसी। द्विभाषी वेबसाइट, डेमो, क्लाइंट पोर्टल, CRM और INR बिलिंग।",
-      keywords: "shahbaz tech labs, web development india, asansol web agency, react, bilingual cms, upi billing",
+        "विचारों में नवाचार। भविष्य का निर्माण। आसनसोल, भारत से रिस्पॉन्सिव वेबसाइट, द्विभाषी CMS, क्लाइंट पोर्टल और INR बिलिंग समाधान।",
+      keywords:
+        "SHAHBAZ TECH LABS, web development agency India, web developer Asansol, West Bengal, custom websites, bilingual CMS, client portal, UPI billing",
     },
     {
       id: "page_services",
@@ -1124,13 +1125,14 @@ export function createInitialPages(): CmsPage[] {
       navLabelHi: "सेवाएं",
       showInNav: true,
       sortOrder: 2,
-      metaTitleEn: "Web Engineering Services | SHAHBAZ TECH LABS",
-      metaTitleHi: "वेब इंजीनियरिंग सेवाएं | शहबाज़ टेक लैब्स",
+      metaTitleEn: "Web Development Services in India | SHAHBAZ TECH LABS",
+      metaTitleHi: "वेब डेवलपमेंट सेवाएं | शहबाज़ टेक लैब्स",
       metaDescriptionEn:
-        "Custom web applications, business websites with bilingual CMS, client portals, CRM workflows, and ongoing maintenance built on open-source technologies.",
+        "Custom web development services in India including responsive business websites, bilingual CMS platforms, client dashboards, CRM workflows, and maintenance.",
       metaDescriptionHi:
-        "कस्टम वेब एप्लिकेशन, द्विभाषी CMS वेबसाइट, क्लाइंट पोर्टल, CRM वर्कफ़्लो और रखरखाव सेवाएं।",
-      keywords: "web engineering services, custom web apps, admin cms, client portal development",
+        "भारत में कस्टम वेब एप्लिकेशन, द्विभाषी CMS बिज़नेस वेबसाइट, क्लाइंट डैशबोर्ड, CRM वर्कफ़्लो और वेबसाइट रखरखाव सेवाएं।",
+      keywords:
+        "web development services India, custom web applications, business website development, bilingual CMS, client portal, CRM workflows",
     },
     {
       id: "page_portfolio",
@@ -1144,10 +1146,11 @@ export function createInitialPages(): CmsPage[] {
       metaTitleEn: "Portfolio & 32 Live Demos | SHAHBAZ TECH LABS",
       metaTitleHi: "पोर्टफोलियो और 32 लाइव डेमो | शहबाज़ टेक लैब्स",
       metaDescriptionEn:
-        "Explore 20 interactive website demos, 6 browser games, and 6 mobile app UI concepts engineered by SHAHBAZ TECH LABS.",
+        "Explore 20 interactive website demos, 6 browser games, and 6 mobile app UI concepts built by SHAHBAZ TECH LABS showcasing responsive full-stack engineering.",
       metaDescriptionHi:
-        "शहबाज़ टेक लैब्स के 20 वेबसाइट डेमो, 6 गेम डेमो और 6 मोबाइल ऐप UI कॉन्सेप्ट देखें।",
-      keywords: "portfolio, website demos, game demos, app demos, shahbaz tech labs",
+        "शहबाज़ टेक लैब्स के 20 इंटरएक्टिव वेबसाइट डेमो, 6 ब्राउज़र गेम और 6 मोबाइल ऐप UI कॉन्सेप्ट देखें।",
+      keywords:
+        "web development portfolio India, website demos, browser game demos, mobile app UI concepts, SHAHBAZ TECH LABS",
     },
     {
       id: "page_pricing",
@@ -1158,13 +1161,14 @@ export function createInitialPages(): CmsPage[] {
       navLabelHi: "मूल्य",
       showInNav: true,
       sortOrder: 4,
-      metaTitleEn: "Transparent INR Pricing & Scope Estimator | SHAHBAZ TECH LABS",
-      metaTitleHi: "पारदर्शी INR मूल्य और अनुमान कैलकुलेटर | शहबाज़ टेक लैब्स",
+      metaTitleEn: "Website Pricing in INR | SHAHBAZ TECH LABS",
+      metaTitleHi: "वेबसाइट मूल्य निर्धारण (INR) | शहबाज़ टेक लैब्स",
       metaDescriptionEn:
-        "Indicative INR website and web app packages with zero-gateway-fee UPI payment workflow and interactive scope estimator.",
+        "View indicative website and web app packages in INR with an interactive project scope estimator and direct UPI payment workflow with zero gateway fees.",
       metaDescriptionHi:
-        "शून्य गेटवे शुल्क UPI भुगतान और इंटरएक्टिव अनुमान कैलकुलेटर के साथ INR वेब पैकेज।",
-      keywords: "web design pricing india, website cost inr, upi billing, scope estimator",
+        "इंटरएक्टिव प्रोजेक्ट स्कोप अनुमानक और शून्य गेटवे शुल्क UPI भुगतान के साथ पारदर्शी INR वेबसाइट पैकेज देखें।",
+      keywords:
+        "website pricing India, web design cost INR, web app packages, scope estimator, UPI billing",
     },
     {
       id: "page_payment",
@@ -1175,13 +1179,14 @@ export function createInitialPages(): CmsPage[] {
       navLabelHi: "भुगतान",
       showInNav: true,
       sortOrder: 5,
-      metaTitleEn: "UPI & QR Payments | SHAHBAZ TECH LABS",
-      metaTitleHi: "UPI और QR भुगतान | शहबाज़ टेक लैब्स",
+      metaTitleEn: "UPI & QR Invoice Payments | SHAHBAZ TECH LABS",
+      metaTitleHi: "UPI और QR इनवॉइस भुगतान | शहबाज़ टेक लैब्स",
       metaDescriptionEn:
-        "Pay invoices directly in INR via PhonePe, Google Pay, Paytm, BHIM, or official QR code with zero payment gateway fees.",
+        "Pay SHAHBAZ TECH LABS invoices directly in INR using PhonePe, Google Pay, Paytm, BHIM, or the official UPI QR code with manual UTR verification.",
       metaDescriptionHi:
-        "PhonePe, Google Pay, Paytm, BHIM या आधिकारिक QR कोड से सीधे INR में भुगतान करें।",
-      keywords: "upi payment, qr payment, shahbaz tech labs payment, inr invoice payment",
+        "PhonePe, Google Pay, Paytm, BHIM या आधिकारिक UPI QR कोड से सीधे INR में इनवॉइस भुगतान करें।",
+      keywords:
+        "SHAHBAZ TECH LABS payment, UPI invoice payment, QR code payment INR, UTR verification",
     },
     {
       id: "page_about",
@@ -1192,13 +1197,14 @@ export function createInitialPages(): CmsPage[] {
       navLabelHi: "परिचय",
       showInNav: false,
       sortOrder: 6,
-      metaTitleEn: "About MD SHAHBAZ — Founder & CEO | SHAHBAZ TECH LABS",
-      metaTitleHi: "मो. शहबाज़ — संस्थापक एवं सीईओ | शहबाज़ टेक लैब्स",
+      metaTitleEn: "About MD SHAHBAZ | SHAHBAZ TECH LABS India",
+      metaTitleHi: "मो. शहबाज़ के बारे में | शहबाज़ टेक लैब्स",
       metaDescriptionEn:
-        "Meet MD SHAHBAZ, Founder & CEO of SHAHBAZ TECH LABS in Asansol, West Bengal — focused on modern, responsive, open-source web engineering.",
+        "Meet MD SHAHBAZ, Founder & CEO of SHAHBAZ TECH LABS in Asansol, West Bengal, building responsive, user-friendly websites and web applications in India.",
       metaDescriptionHi:
-        "आसनसोल, पश्चिम बंगाल से शहबाज़ टेक लैब्स के संस्थापक एवं सीईओ मो. शहबाज़ से मिलें।",
-      keywords: "md shahbaz, founder shahbaz tech labs, asansol web developer",
+        "आसनसोल, पश्चिम बंगाल से शहबाज़ टेक लैब्स के संस्थापक एवं सीईओ मो. शहबाज़ से मिलें और उनके कार्य दृष्टिकोण को जानें।",
+      keywords:
+        "MD SHAHBAZ, Founder SHAHBAZ TECH LABS, web developer Asansol, West Bengal web studio",
     },
     {
       id: "page_contact",
@@ -1209,13 +1215,14 @@ export function createInitialPages(): CmsPage[] {
       navLabelHi: "संपर्क",
       showInNav: true,
       sortOrder: 7,
-      metaTitleEn: "Contact SHAHBAZ TECH LABS | Start a Project",
+      metaTitleEn: "Contact SHAHBAZ TECH LABS | Start Your Web Project",
       metaTitleHi: "संपर्क करें | शहबाज़ टेक लैब्स",
       metaDescriptionEn:
-        "Submit a project enquiry or connect directly via WhatsApp, phone, email, or LinkedIn with SHAHBAZ TECH LABS.",
+        "Get in touch with SHAHBAZ TECH LABS in Asansol, West Bengal for website development enquiries via contact form, WhatsApp, phone, email, or LinkedIn.",
       metaDescriptionHi:
-        "प्रोजेक्ट पूछताछ भेजें या व्हाट्सएप, फ़ोन, ईमेल व लिंक्डइन के माध्यम से जुड़ें।",
-      keywords: "contact shahbaz tech labs, hire web developer india, project enquiry",
+        "वेबसाइट डेवलपमेंट पूछताछ के लिए संपर्क फ़ॉर्म, व्हाट्सएप, फ़ोन, ईमेल या लिंक्डइन के माध्यम से शहबाज़ टेक लैब्स से जुड़ें।",
+      keywords:
+        "contact SHAHBAZ TECH LABS, hire web developer India, website enquiry Asansol, web studio contact",
     },
     {
       id: "page_blog",
@@ -1226,13 +1233,14 @@ export function createInitialPages(): CmsPage[] {
       navLabelHi: "ब्लॉग",
       showInNav: false,
       sortOrder: 8,
-      metaTitleEn: "Blog & Engineering Updates | SHAHBAZ TECH LABS",
-      metaTitleHi: "ब्लॉग और इंजीनियरिंग अपडेट | शहबाज़ टेक लैब्स",
+      metaTitleEn: "Blog & Engineering Guides | SHAHBAZ TECH LABS",
+      metaTitleHi: "ब्लॉग और इंजीनियरिंग गाइड | शहबाज़ टेक लैब्स",
       metaDescriptionEn:
-        "Articles, architecture notes, release updates, and digital product guides from MD SHAHBAZ and SHAHBAZ TECH LABS.",
+        "Read web development articles, software architecture notes, release updates, and digital product guides from MD SHAHBAZ and SHAHBAZ TECH LABS.",
       metaDescriptionHi:
-        "मो. शहबाज़ और शहबाज़ टेक लैब्स के लेख, आर्किटेक्चर नोट्स और उत्पाद गाइड।",
-      keywords: "shahbaz tech labs blog, web architecture articles, digital engineering guides",
+        "मो. शहबाज़ और शहबाज़ टेक लैब्स के वेब डेवलपमेंट लेख, आर्किटेक्चर नोट्स और डिजिटल उत्पाद गाइड पढ़ें।",
+      keywords:
+        "web development blog India, SHAHBAZ TECH LABS blog, software architecture notes, website guides",
     },
   ];
 

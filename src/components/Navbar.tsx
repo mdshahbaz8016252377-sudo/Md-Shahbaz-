@@ -33,6 +33,9 @@ export type AppRoute =
   | "portal"
   | "admin"
   | "payment"
+  | "privacy-policy"
+  | "terms"
+  | "refund-policy"
   | "custom";
 
 const VALID_APP_ROUTES = new Set<AppRoute>([
@@ -46,6 +49,9 @@ const VALID_APP_ROUTES = new Set<AppRoute>([
   "portal",
   "admin",
   "payment",
+  "privacy-policy",
+  "terms",
+  "refund-policy",
 ]);
 
 interface NavbarProps {
@@ -163,19 +169,19 @@ export function Navbar({
 
   return (
     <header className="no-print sticky top-0 z-40 border-b border-white/10 bg-[#05050A]/90 backdrop-blur-md">
-      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-2 px-4 sm:px-6 lg:gap-6 lg:px-8">
+      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-1.5 px-3 sm:gap-3 sm:px-6 lg:gap-6 lg:px-8">
         {/* Zone 1: Brand logo + single-line wordmark */}
         <button
           type="button"
           onClick={() => go("home")}
-          className="font-display flex cursor-pointer items-center gap-2 whitespace-nowrap shrink-0 text-sm font-bold tracking-tight text-[#F4F6FB] transition-colors hover:text-[#00D4FF] focus-electric lg:gap-2.5 lg:text-lg"
+          className="font-display flex min-w-0 cursor-pointer items-center gap-1.5 whitespace-nowrap text-[13px] font-bold tracking-tight text-[#F4F6FB] transition-colors hover:text-[#00D4FF] focus-electric min-[360px]:gap-2 min-[360px]:text-sm lg:gap-2.5 lg:text-lg"
         >
           <img
             src={brandLogo}
             alt={`${brandName} Logo`}
-            className="h-10 w-12 sm:h-11 sm:w-[54px] shrink-0 rounded-lg border border-[#D4AF37]/45 bg-[#040720] object-contain shadow-sm"
+            className="h-9 w-11 shrink-0 rounded-lg border border-[#D4AF37]/45 bg-[#040720] object-contain shadow-sm min-[360px]:h-10 min-[360px]:w-12 sm:h-11 sm:w-[54px]"
           />
-          <span>{brandName}</span>
+          <span className="truncate">{brandName}</span>
         </button>
 
         {/* Zone 2: Navigation links */}
@@ -208,6 +214,7 @@ export function Navbar({
                     <button
                       key={item.id}
                       type="button"
+                      aria-current={active ? "page" : undefined}
                       onClick={() => {
                         setMobileOpen(false);
                         setMoreOpen(false);
@@ -232,6 +239,7 @@ export function Navbar({
                   <button
                     key={item.id}
                     type="button"
+                    aria-current={active ? "page" : undefined}
                     onClick={() => go(targetRoute)}
                     className={`cursor-pointer whitespace-nowrap shrink-0 border-b py-1 text-xs font-medium transition-colors focus-electric lg:text-sm ${
                       active
@@ -251,6 +259,7 @@ export function Navbar({
                   <button
                     key={link.id}
                     type="button"
+                    aria-current={active ? "page" : undefined}
                     onClick={() => go(link.id)}
                     className={`cursor-pointer whitespace-nowrap shrink-0 border-b py-1 text-xs font-medium transition-colors focus-electric lg:text-sm ${
                       active
@@ -286,7 +295,7 @@ export function Navbar({
         </nav>
 
         {/* Zone 3: Quick Pay Now + primary action button + 3-dot overflow menu + mobile menu toggle */}
-        <div className="flex items-center gap-2 shrink-0 lg:gap-2.5">
+        <div className="flex shrink-0 items-center gap-1.5 min-[360px]:gap-2 lg:gap-2.5">
           {showPayNow && (
             <button
               type="button"
@@ -322,7 +331,7 @@ export function Navbar({
               title="More menu"
               aria-haspopup="menu"
               aria-expanded={moreOpen}
-              className={`inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg border transition-colors focus-electric md:h-9 md:w-9 ${
+              className={`inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg border transition-colors focus-electric min-[360px]:h-11 min-[360px]:w-11 md:h-9 md:w-9 ${
                 moreOpen || isProjectVaultActive
                   ? "border-[#00D4FF] bg-[#00D4FF]/15 text-[#00D4FF]"
                   : "border-white/25 bg-white/5 text-[#F4F6FB] hover:border-[#00D4FF] hover:bg-[#00D4FF]/10"
@@ -361,7 +370,8 @@ export function Navbar({
               setMoreOpen(false);
             }}
             aria-label={mobileOpen ? "Close menu" : "Open menu"}
-            className="inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg border border-white/15 text-[#F4F6FB] hover:border-[#00D4FF] focus-electric md:hidden"
+            aria-expanded={mobileOpen}
+            className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg border border-white/15 text-[#F4F6FB] hover:border-[#00D4FF] focus-electric min-[360px]:h-11 min-[360px]:w-11 md:hidden"
           >
             {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
           </button>
@@ -370,7 +380,7 @@ export function Navbar({
 
       {/* Mobile Drawer */}
       {mobileOpen && (
-        <div className="border-t border-white/10 bg-[#080A12] px-4 py-5 md:hidden">
+        <div className="max-h-[calc(100dvh-4rem)] overflow-y-auto border-t border-white/10 bg-[#080A12] px-4 py-5 md:hidden">
           <div className="flex flex-col gap-1">
             {hasCustomNav
               ? visibleNavItems.map((item) => {

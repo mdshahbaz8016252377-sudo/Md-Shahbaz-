@@ -6,6 +6,7 @@ import {
   formatINR,
   getSettingValue,
   getStatusMeta,
+  isPlaceholderText,
   isSettingEnabled,
   pick,
   safeAssetOrHttpUrl,
@@ -47,14 +48,14 @@ export function InvoicePrintView({
   const statusMeta = getStatusMeta(invoice.status, lang);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
-      <div className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-white/15 bg-[#0C0E18] p-6 sm:p-8 print-invoice">
-        <div className="no-print mb-6 flex items-center justify-between gap-4 border-b border-white/10 pb-4">
-          <p className="font-display text-sm font-semibold text-[#F4F6FB]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-2 backdrop-blur-sm sm:p-4 print-invoice-backdrop">
+      <div className="max-h-[92dvh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-white/15 bg-[#0C0E18] p-4 sm:p-8 print-invoice">
+        <div className="no-print mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
+          <p className="font-display min-w-0 text-sm font-semibold text-[#F4F6FB]">
             {invoice.invoiceNumber} <span aria-hidden="true">·</span>{" "}
             <span className={statusMeta.tone}>{statusMeta.label}</span>
           </p>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {onPayNow && canPay && (
               <button
                 type="button"
@@ -99,7 +100,9 @@ export function InvoicePrintView({
                 <p className="mt-1 text-xs opacity-75">{owner} · Founder &amp; CEO</p>
                 <p className="mt-2 text-xs opacity-75">{address}</p>
                 <p className="text-xs opacity-75">{email}</p>
-                <p className="mt-1 text-xs opacity-75">GSTIN: {gst}</p>
+                {gst && !isPlaceholderText(gst) && (
+                  <p className="mt-1 text-xs opacity-75">GSTIN: {gst}</p>
+                )}
               </div>
             </div>
             <div className="sm:text-right">
@@ -201,13 +204,15 @@ export function InvoicePrintView({
             </dl>
           </div>
 
-          <div className="border-t border-white/10 pt-5 text-xs space-y-1.5 opacity-85">
+          <div className="border-t border-white/10 pt-5 text-xs space-y-1.5 opacity-85 break-words">
             <p className="font-semibold">
               {pick(lang, "Manual Payment Instructions (Zero Gateway Fees)", "मैन्युअल भुगतान निर्देश (शून्य गेटवे शुल्क)")}
             </p>
-            <p>UPI ID: {upi}</p>
-            <p>Bank Transfer: {bank}</p>
-            {upiInstructions && <p className="pt-1 opacity-80">{upiInstructions}</p>}
+            {upi && !isPlaceholderText(upi) && <p className="break-all">UPI ID: {upi}</p>}
+            {bank && !isPlaceholderText(bank) && <p>Bank Transfer: {bank}</p>}
+            {upiInstructions && !isPlaceholderText(upiInstructions) && (
+              <p className="pt-1 opacity-80">{upiInstructions}</p>
+            )}
             {invoice.notes && <p className="pt-2 opacity-80">{invoice.notes}</p>}
             {onPayNow && canPay && (
               <div className="no-print pt-3">

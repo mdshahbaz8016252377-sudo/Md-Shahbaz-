@@ -98,7 +98,7 @@ function TasksApp() {
           {tab !== "stats" ? (
             <>
               <div className="flex gap-2">
-                <input value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} placeholder="New task..." className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400" />
+                <input value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} placeholder="New task..." className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400" />
                 <select value={priority} onChange={(e) => setPriority(e.target.value as DemoTask["priority"])} className="rounded-xl border border-slate-300 bg-white px-2 text-xs text-slate-800">
                   <option value="HIGH">High</option>
                   <option value="MED">Med</option>
@@ -109,7 +109,7 @@ function TasksApp() {
               <div className="space-y-2">
                 {visible.map((t) => (
                   <div key={t.id} className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs shadow-sm">
-                    <button type="button" onClick={() => setTasks((p) => p.map((x) => x.id === t.id ? { ...x, done: !x.done } : x))} className="flex flex-1 cursor-pointer items-center gap-2 text-left">
+                    <button type="button" onClick={() => setTasks((p) => p.map((x) => x.id === t.id ? { ...x, done: !x.done } : x))} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left">
                       {t.done ? <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" /> : <Circle className="h-4 w-4 shrink-0 text-sky-400" />}
                       <span className={t.done ? "line-through text-slate-400" : "font-medium text-slate-800"}>{t.title}</span>
                     </button>
@@ -323,7 +323,7 @@ function HabitsApp() {
 
       <div className="space-y-4 p-4">
         <div className="flex gap-2">
-          <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Add habit..." className="flex-1 rounded-xl border border-violet-200 bg-white px-3 py-2 text-xs text-slate-900" />
+          <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Add habit..." className="min-w-0 flex-1 rounded-xl border border-violet-200 bg-white px-3 py-2 text-xs text-slate-900" />
           <button type="button" onClick={addHabit} className="cursor-pointer rounded-xl bg-violet-600 px-3.5 py-2 text-xs font-bold text-white shadow">Add</button>
         </div>
         <div className="space-y-3">
@@ -415,7 +415,7 @@ function NotesApp() {
         <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search notes or tags..." className="w-full rounded-xl border border-amber-200 bg-white px-3 py-2 text-xs text-slate-900" />
         <div className="space-y-2 rounded-2xl border border-amber-200 bg-white p-3 shadow-sm">
           <div className="flex gap-2">
-            <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Note title" className="flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900" />
+            <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Note title" className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900" />
             <select value={tag} onChange={(e) => setTag(e.target.value)} className="rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs text-slate-800"><option>Work</option><option>Design</option><option>Idea</option></select>
           </div>
           <textarea rows={2} value={body} onChange={(e) => setBody(e.target.value)} placeholder="Write note..." className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900" />

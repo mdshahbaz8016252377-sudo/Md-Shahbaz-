@@ -119,10 +119,6 @@ export function HomePage({
 
   const handleCta = (rawUrl: string | undefined, fallback: AppRoute) => {
     const target = resolveCtaTarget(rawUrl, fallback);
-    if (target.kind === "external") {
-      window.open(target.href, "_blank", "noopener,noreferrer");
-      return;
-    }
     triggerCtaNavigation(target, { onNavigate, onOpenCustomPage, onOpenBlogPost });
   };
 
@@ -157,16 +153,18 @@ export function HomePage({
                   src={(hero?.bannerUrl && safeAssetOrHttpUrl(hero.bannerUrl)) || HERO_STUDIO_IMAGE}
                   alt={pick(
                     lang,
-                    hero?.titleEn || "SHAHBAZ TECH LABS modern dark architectural engineering studio",
-                    hero?.titleHi || "शहबाज़ टेक लैब्स स्टूडियो"
+                    "SHAHBAZ TECH LABS modern dark web engineering studio background",
+                    "शहबाज़ टेक लैब्स का आधुनिक वेब इंजीनियरिंग स्टूडियो"
                   )}
                   referrerPolicy="no-referrer"
+                  fetchPriority="high"
+                  decoding="async"
                   className="absolute inset-0 h-full w-full object-cover object-center"
                 />
                 <div className="absolute inset-0 bg-gradient-to-r from-[#05050A] via-[#05050A]/88 to-[#05050A]/45" />
                 <div className="absolute inset-0 bg-gradient-to-t from-[#05050A] via-transparent to-[#05050A]/40" />
 
-                <div className="relative mx-auto w-full max-w-7xl px-4 py-20 sm:px-6 lg:px-8">
+                <div className="relative mx-auto w-full max-w-7xl px-4 py-14 sm:px-6 sm:py-20 lg:px-8">
                   <div className="grid gap-10 lg:grid-cols-12 lg:items-center">
                     <div className={hero?.imageUrl || hero?.videoUrl ? "lg:col-span-7" : "lg:col-span-8 max-w-2xl"}>
                       <p
@@ -182,7 +180,7 @@ export function HomePage({
 
                       <h1
                         className="font-display mt-4 font-bold leading-[1.08] tracking-tight text-[#F4F6FB]"
-                        style={{ fontSize: "clamp(2.25rem, 4.4vw, 3.85rem)" }}
+                        style={{ fontSize: "clamp(1.95rem, 4.4vw, 3.85rem)" }}
                       >
                         {pick(
                           lang,
@@ -202,7 +200,7 @@ export function HomePage({
                         className="mt-5 max-w-xl text-base text-[#F4F6FB]/80"
                       />
 
-                      <div className="mt-8 flex flex-wrap items-center gap-4">
+                      <div className="mt-8 flex flex-wrap items-center gap-3 sm:gap-4">
                         <button
                           type="button"
                           onClick={() => handleCta(hero?.ctaUrl, "contact")}
@@ -440,8 +438,14 @@ export function HomePage({
                           (archSec?.imageUrl && safeAssetOrHttpUrl(archSec.imageUrl)) ||
                           studioImages.capabilityArchUrl
                         }
-                        alt={pick(lang, archSec?.titleEn || "Layered modular software architecture visualization", archSec?.titleHi || "आर्किटेक्चर")}
+                        alt={pick(
+                          lang,
+                          "Layered full-stack web application architecture illustration by SHAHBAZ TECH LABS",
+                          "शहबाज़ टेक लैब्स द्वारा फुल-स्टैक वेब आर्किटेक्चर चित्रण"
+                        )}
                         referrerPolicy="no-referrer"
+                        loading="lazy"
+                        decoding="async"
                         className="h-full w-full object-cover"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-[#0C0E18] via-transparent to-transparent" />
@@ -775,8 +779,14 @@ export function HomePage({
                       (founderSec?.imageUrl && safeAssetOrHttpUrl(founderSec.imageUrl)) ||
                       studioImages.founderWorkspaceUrl
                     }
-                    alt="SHAHBAZ TECH LABS founder workstation"
+                    alt={pick(
+                      lang,
+                      "MD SHAHBAZ founder workstation at SHAHBAZ TECH LABS web development studio in Asansol",
+                      "आसनसोल में शहबाज़ टेक लैब्स के संस्थापक मो. शहबाज़ का कार्यस्थल"
+                    )}
                     referrerPolicy="no-referrer"
+                    loading="lazy"
+                    decoding="async"
                     className="h-full min-h-[300px] w-full object-cover"
                   />
                 </div>
@@ -796,6 +806,8 @@ export function HomePage({
                             <img
                               src={resolvedFounderPhoto}
                               alt={`${ownerName} — ${ownerRole}`}
+                              loading="lazy"
+                              decoding="async"
                               className="h-12 w-12 shrink-0 rounded-full border border-[#00D4FF]/50 bg-[#E9EEF5] object-cover object-top"
                             />
                           ) : (
@@ -1058,6 +1070,8 @@ export function HomePage({
                         <img
                           src={avatar}
                           alt={t.name}
+                          loading="lazy"
+                          decoding="async"
                           className="h-10 w-10 shrink-0 rounded-full border border-white/15 object-cover"
                         />
                       ) : (
@@ -1123,6 +1137,8 @@ export function HomePage({
                         <img
                           src={cover}
                           alt={pick(lang, post.titleEn, post.titleHi)}
+                          loading="lazy"
+                          decoding="async"
                           className="h-full w-full object-cover"
                         />
                       </div>
@@ -1178,11 +1194,11 @@ export function HomePage({
           role="dialog"
           aria-modal="true"
           aria-label={pick(lang, activePost.titleEn, activePost.titleHi)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm sm:p-4"
           onClick={() => setActivePost(null)}
         >
           <div
-            className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-white/15 bg-[#0C0E18] p-6 sm:p-8"
+            className="max-h-[90dvh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-white/15 bg-[#0C0E18] p-4 sm:p-8"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-4">

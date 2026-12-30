@@ -155,26 +155,113 @@ let mongoConnected = false;
 let isConnectingMongo = false;
 let isShuttingDown = false;
 let listenersAttached = false;
+let hasPendingLocalWrites = false;
+let lastSyncedUpdatedAt: string | null = null;
+let reconnectAttempts = 0;
+let flushRetryTimer: NodeJS.Timeout | null = null;
+let sizeWarningLogged = false;
+let dbNameNoteLogged = false;
+
+const MONGO_OP_TIMEOUT_MS = 15_000;
+const BSON_WARN_BYTES = 8 * 1024 * 1024;
+const BSON_CRITICAL_BYTES = 15 * 1024 * 1024;
 
 // Serialized write queue to prevent concurrent race conditions / lost updates
 let writeQueue: Promise<void> = Promise.resolve();
 
 let reconnectTimer: NodeJS.Timeout | null = null;
 
+function scheduleFlushRetry(): void {
+  if (flushRetryTimer || isShuttingDown) return;
+  flushRetryTimer = setTimeout(() => {
+    flushRetryTimer = null;
+    if (!hasPendingLocalWrites || !cachedDb || !isMongoConnected()) return;
+    enqueueMongoWrite(cachedDb);
+  }, 10_000);
+  flushRetryTimer.unref();
+}
+
+function enqueueMongoWrite(db: DatabaseSchema): void {
+  let snapshot: DatabaseSchema;
+  try {
+    snapshot = structuredClone(db);
+  } catch {
+    snapshot = JSON.parse(JSON.stringify(db)) as DatabaseSchema;
+  }
+
+  try {
+    const estimatedBytes = Buffer.byteLength(JSON.stringify(snapshot), "utf8");
+    if (estimatedBytes >= BSON_CRITICAL_BYTES) {
+      console.error(
+        `CRITICAL: Database state is ${(estimatedBytes / (1024 * 1024)).toFixed(2)} MB — approaching MongoDB's 16 MB single-document limit. Reduce CMS revisions or remove large inline data.`
+      );
+    } else if (estimatedBytes >= BSON_WARN_BYTES && !sizeWarningLogged) {
+      sizeWarningLogged = true;
+      console.warn(
+        `WARNING: Database state is ${(estimatedBytes / (1024 * 1024)).toFixed(2)} MB (MongoDB single-document limit is 16 MB).`
+      );
+    }
+  } catch {
+    // ignore size-estimation errors
+  }
+
+  writeQueue = writeQueue
+    .then(async () => {
+      if (!isMongoConnected()) {
+        hasPendingLocalWrites = true;
+        return;
+      }
+      const nextUpdatedAt = new Date().toISOString();
+      await MasterStateModel.findOneAndUpdate(
+        { id: "master_state" },
+        { id: "master_state", data: snapshot, updatedAt: nextUpdatedAt },
+        { upsert: true, new: true }
+      ).maxTimeMS(MONGO_OP_TIMEOUT_MS);
+      lastSyncedUpdatedAt = nextUpdatedAt;
+      hasPendingLocalWrites = false;
+    })
+    .catch((err) => {
+      hasPendingLocalWrites = true;
+      console.error(
+        "MongoDB Atlas write operation failed:",
+        err instanceof Error ? err.message : String(err)
+      );
+      scheduleFlushRetry();
+    });
+}
+
 async function syncStateFromMongoAtlas(): Promise<void> {
   try {
-    const doc = await MasterStateModel.findOne({ id: "master_state" }).maxTimeMS(10000);
+    const doc = await MasterStateModel.findOne({ id: "master_state" }).maxTimeMS(10_000);
     if (doc && doc.data) {
+      const remoteUpdatedAt = typeof doc.updatedAt === "string" ? doc.updatedAt : null;
+      if (hasPendingLocalWrites && cachedDb) {
+        if (lastSyncedUpdatedAt && remoteUpdatedAt === lastSyncedUpdatedAt) {
+          console.log("MongoDB Atlas reconnected with unchanged remote state; flushing pending local writes...");
+          enqueueMongoWrite(cachedDb);
+          await writeQueue;
+          return;
+        }
+        console.warn(
+          "MongoDB Atlas reconnected, but pending local cache writes exist alongside a newer or unknown remote state. Keeping local writes in memory/disk to prevent silent data loss; please review and export a backup."
+        );
+        return;
+      }
       cachedDb = reconcileAndRepairDb(doc.data as Partial<DatabaseSchema>);
+      lastSyncedUpdatedAt = remoteUpdatedAt;
+      hasPendingLocalWrites = false;
       console.log("Loaded existing database state from MongoDB Atlas.");
     } else {
       const initial = cachedDb ? reconcileAndRepairDb(cachedDb) : reconcileAndRepairDb(createFreshDb());
       cachedDb = initial;
+      const nextUpdatedAt = new Date().toISOString();
       await MasterStateModel.findOneAndUpdate(
         { id: "master_state" },
-        { id: "master_state", data: cachedDb, updatedAt: new Date().toISOString() },
+        { id: "master_state", data: initial, updatedAt: nextUpdatedAt },
         { upsert: true, new: true }
-      ).maxTimeMS(10000);
+      ).maxTimeMS(MONGO_OP_TIMEOUT_MS);
+      lastSyncedUpdatedAt = nextUpdatedAt;
+      hasPendingLocalWrites = false;
       console.log("Initialized fresh database state in MongoDB Atlas.");
     }
   } catch (err) {
@@ -188,6 +275,14 @@ function attachMongoLifecycleListeners(mongoUri: string) {
 
   mongoose.connection.on("connected", () => {
     mongoConnected = true;
+    reconnectAttempts = 0;
+  });
+
+  mongoose.connection.on("error", (err) => {
+    console.error(
+      "MongoDB Atlas connection error:",
+      err instanceof Error ? err.message : String(err)
+    );
   });
 
   mongoose.connection.on("disconnected", () => {
@@ -201,26 +296,24 @@ function attachMongoLifecycleListeners(mongoUri: string) {
 
 function startBackgroundMongoReconnect(mongoUri: string) {
   if (reconnectTimer || isShuttingDown) return;
-  reconnectTimer = setInterval(async () => {
-    if (isShuttingDown) {
-      if (reconnectTimer) {
-        clearInterval(reconnectTimer);
-        reconnectTimer = null;
-      }
-      return;
-    }
+  const delayMs = Math.min(60_000, 15_000 * Math.pow(2, Math.min(reconnectAttempts, 2)));
+  reconnectTimer = setTimeout(async () => {
+    reconnectTimer = null;
+    if (isShuttingDown) return;
     if (mongoose.connection.readyState === 1) {
       mongoConnected = true;
-      if (reconnectTimer) {
-        clearInterval(reconnectTimer);
-        reconnectTimer = null;
-      }
+      reconnectAttempts = 0;
+      await syncStateFromMongoAtlas();
       return;
     }
-    if (isConnectingMongo) return;
+    if (isConnectingMongo) {
+      startBackgroundMongoReconnect(mongoUri);
+      return;
+    }
     isConnectingMongo = true;
+    reconnectAttempts += 1;
     try {
-      console.log("Background reconnect: attempting MongoDB Atlas connection...");
+      console.log(`Background reconnect attempt #${reconnectAttempts}: connecting to MongoDB Atlas...`);
       await mongoose.connect(mongoUri, {
         serverSelectionTimeoutMS: 10000,
         connectTimeoutMS: 10000,
@@ -230,19 +323,18 @@ function startBackgroundMongoReconnect(mongoUri: string) {
         retryWrites: true,
       });
       mongoConnected = true;
+      reconnectAttempts = 0;
       console.log("MongoDB Atlas background reconnection succeeded!");
       await syncStateFromMongoAtlas();
-      if (reconnectTimer) {
-        clearInterval(reconnectTimer);
-        reconnectTimer = null;
-      }
     } catch (err) {
       applyPublicDnsFallbackIfSrvError(err);
       console.warn("Background MongoDB reconnect failed:", err instanceof Error ? err.message : err);
+      startBackgroundMongoReconnect(mongoUri);
     } finally {
       isConnectingMongo = false;
     }
-  }, 15000);
+  }, delayMs);
+  reconnectTimer.unref();
 }
 
 export function isMongoConnected(): boolean {
@@ -263,6 +355,17 @@ export async function initDatabaseConnection(): Promise<void> {
       console.log("Development mode: No MONGODB_URI provided. Falling back to local JSON storage (data/db.json).");
     }
     return;
+  }
+
+  if (!dbNameNoteLogged) {
+    dbNameNoteLogged = true;
+    const withoutQuery = mongoUri.split("?")[0];
+    const slashParts = withoutQuery.replace(/^mongodb(?:\+srv)?:\/\//, "").split("/");
+    if (!slashParts[1] || !slashParts[1].trim()) {
+      console.warn(
+        "Notice: MONGODB_URI does not specify an explicit database name in the path; Mongoose will use the driver default database."
+      );
+    }
   }
 
   attachMongoLifecycleListeners(mongoUri);
@@ -303,11 +406,19 @@ export async function initDatabaseConnection(): Promise<void> {
 async function gracefulShutdown(signal: string) {
   isShuttingDown = true;
   if (reconnectTimer) {
-    clearInterval(reconnectTimer);
+    clearTimeout(reconnectTimer);
     reconnectTimer = null;
+  }
+  if (flushRetryTimer) {
+    clearTimeout(flushRetryTimer);
+    flushRetryTimer = null;
   }
   console.log(`Received ${signal}. Closing MongoDB connection gracefully...`);
   try {
+    await Promise.race([
+      writeQueue,
+      new Promise((resolve) => setTimeout(resolve, 2500)),
+    ]);
     if (mongoose.connection.readyState === 1) {
       await Promise.race([
         mongoose.connection.close(),
@@ -446,7 +557,7 @@ export function loadDb(): DatabaseSchema {
   }
   if (!fs.existsSync(DB_FILE)) {
     const initial = createFreshDb();
-    saveDb(initial);
+    saveDbLocalOnly(initial);
     cachedDb = initial;
     return initial;
   }
@@ -457,9 +568,29 @@ export function loadDb(): DatabaseSchema {
     return cachedDb;
   } catch {
     const fallback = createFreshDb();
-    saveDb(fallback);
+    saveDbLocalOnly(fallback);
     cachedDb = fallback;
     return fallback;
+  }
+}
+
+function saveDbLocalOnly(db: DatabaseSchema): void {
+  let tmpFile = "";
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+    }
+    tmpFile = `${DB_FILE}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmpFile, DB_FILE);
+  } catch {
+    if (tmpFile) {
+      try {
+        if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+      } catch {
+        // ignore cleanup error
+      }
+    }
   }
 }
 
@@ -467,31 +598,16 @@ export function saveDb(db: DatabaseSchema): void {
   cachedDb = db;
   const isProduction = process.env.NODE_ENV === "production" || process.env.RENDER;
 
-  if (mongoConnected) {
-    // Serialize writes through queue to prevent race conditions / lost updates
-    writeQueue = writeQueue.then(async () => {
-      await MasterStateModel.findOneAndUpdate(
-        { id: "master_state" },
-        { id: "master_state", data: db, updatedAt: new Date().toISOString() },
-        { upsert: true, new: true }
-      );
-    }).catch((err) => {
-      console.error("MongoDB Atlas write operation failed:", err);
-    });
-  } else if (isProduction) {
-    console.warn("MongoDB Atlas is reconnecting; state safely saved to in-memory/local resilient cache.");
+  if (isMongoConnected()) {
+    enqueueMongoWrite(db);
+  } else {
+    hasPendingLocalWrites = true;
+    if (isProduction) {
+      console.warn("MongoDB Atlas is reconnecting; state safely saved to in-memory/local resilient cache.");
+    }
   }
 
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    const tmpFile = `${DB_FILE}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), "utf8");
-    fs.renameSync(tmpFile, DB_FILE);
-  } catch {
-    // ignore local write errors if read-only filesystem
-  }
+  saveDbLocalOnly(db);
 }
 
 export function hashPassword(password: string): string {
@@ -504,8 +620,11 @@ export function verifyPassword(password: string, stored: string): boolean {
   const parts = stored.split(":");
   if (parts.length !== 2) return false;
   const [salt, keyHex] = parts;
-  if (!salt || !keyHex) return false;
+  if (!salt || !keyHex || keyHex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(keyHex)) {
+    return false;
+  }
   const keyBuf = Buffer.from(keyHex, "hex");
+  if (keyBuf.length < 16 || keyBuf.length > 128) return false;
   const derivedBuf = crypto.scryptSync(password, salt, keyBuf.length);
   if (keyBuf.length !== derivedBuf.length) return false;
   return crypto.timingSafeEqual(keyBuf, derivedBuf);
@@ -542,9 +661,17 @@ interface SessionRecord {
 }
 
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12;
+const MAX_SESSIONS = 5000;
 const sessions = new Map<string, SessionRecord>();
 
 export function createSession(userId: string, role: UserRole): string {
+  if (sessions.size >= MAX_SESSIONS) {
+    cleanupExpiredSessions();
+    if (sessions.size >= MAX_SESSIONS) {
+      const oldestKey = sessions.keys().next().value;
+      if (oldestKey) sessions.delete(oldestKey);
+    }
+  }
   const token = crypto.randomBytes(32).toString("base64url");
   sessions.set(hashToken(token), {
     userId,
@@ -611,6 +738,7 @@ interface LockoutEntry {
 const LOCKOUT_WINDOW_MS = 1000 * 60 * 15;
 const LOCKOUT_DURATION_MS = 1000 * 60 * 15;
 const LOCKOUT_THRESHOLD = 5;
+const MAX_LOCKOUT_ENTRIES = 5000;
 const failedLogins = new Map<string, LockoutEntry>();
 
 function lockoutKey(email: string, ip: string): string {
@@ -631,6 +759,18 @@ export function getLockoutRemainingMs(email: string, ip: string): number {
 export function recordFailedLogin(email: string, ip: string): boolean {
   const key = lockoutKey(email, ip);
   const now = Date.now();
+  if (failedLogins.size >= MAX_LOCKOUT_ENTRIES && !failedLogins.has(key)) {
+    for (const [k, entry] of failedLogins.entries()) {
+      const activeAttempts = entry.attempts.filter((t) => now - t < LOCKOUT_WINDOW_MS);
+      if (entry.lockedUntil <= now && activeAttempts.length === 0) {
+        failedLogins.delete(k);
+      }
+    }
+    if (failedLogins.size >= MAX_LOCKOUT_ENTRIES) {
+      const oldestKey = failedLogins.keys().next().value;
+      if (oldestKey) failedLogins.delete(oldestKey);
+    }
+  }
   const prev = failedLogins.get(key);
   const recentAttempts = (prev?.attempts || []).filter((t) => now - t < LOCKOUT_WINDOW_MS);
   recentAttempts.push(now);

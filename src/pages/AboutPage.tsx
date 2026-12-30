@@ -21,6 +21,7 @@ import {
   getInitials,
   getSectionByKey,
   getSettingValue,
+  isPlaceholderText,
   pick,
   safeAssetOrHttpUrl,
   safeHref,
@@ -199,6 +200,7 @@ export function AboutPage({
                   <img
                     src={founderPhoto!}
                     alt={`${owner} — ${designation}, ${brand}`}
+                    decoding="async"
                     onError={() => setPhotoLoadError(true)}
                     className="h-full w-full bg-[#E9EEF5] object-cover object-top"
                   />
@@ -232,9 +234,9 @@ export function AboutPage({
                       </a>
                     )}
                   </div>
-                  <h2 className="font-display mt-2 text-2xl font-bold tracking-tight text-[#F4F6FB]">
+                  <p className="font-display mt-2 text-2xl font-bold tracking-tight text-[#F4F6FB]">
                     {owner}
-                  </h2>
+                  </p>
                   <p className="text-xs font-medium text-[#C4B5FD]">{brand}</p>
                 </div>
               </div>
@@ -244,6 +246,7 @@ export function AboutPage({
                   <img
                     src={brandLogo}
                     alt={`${brand} Logo`}
+                    decoding="async"
                     className="h-10 w-12 shrink-0 rounded-lg border border-[#D4AF37]/40 bg-[#040720] object-contain shadow-sm"
                   />
                   <div className="min-w-0">
@@ -298,7 +301,7 @@ export function AboutPage({
                     <a
                       href={directionsHref}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="mt-2 inline-flex items-center gap-1 font-medium text-[#00D4FF] hover:underline"
                     >
                       {pick(lang, "Get Directions", "दिशा-निर्देश देखें")}
@@ -567,6 +570,8 @@ export function AboutPage({
             <img
               src={studioImages.founderWorkspaceUrl}
               alt={`${brand} engineering studio environment`}
+              loading="lazy"
+              decoding="async"
               className="h-full w-full object-cover"
             />
             <div className="absolute inset-0 bg-gradient-to-t from-[#0C0E18] via-transparent to-transparent" />
@@ -647,7 +652,11 @@ export function AboutPage({
 
           <dl className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {settings
-              .filter((s) => !HIDDEN_ABOUT_SETTING_KEYS.has(s.key))
+              .filter((s) => {
+                if (HIDDEN_ABOUT_SETTING_KEYS.has(s.key)) return false;
+                const val = pick(lang, s.valueEn, s.valueHi).trim();
+                return Boolean(val) && !isPlaceholderText(val);
+              })
               .map((setting) => (
                 <div
                   key={setting.key}

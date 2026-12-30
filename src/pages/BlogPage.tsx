@@ -52,7 +52,7 @@ export function BlogPage({
     const cover = safeAssetOrHttpUrl(currentPost.coverImageUrl);
 
     return (
-      <main className="min-h-screen bg-[#05050A] pb-24 pt-28 text-[#F4F6FB]">
+      <div className="min-h-screen bg-[#05050A] pb-24 pt-28 text-[#F4F6FB]">
         <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8">
           <button
             type="button"
@@ -89,6 +89,7 @@ export function BlogPage({
                 <img
                   src={cover}
                   alt={title}
+                  decoding="async"
                   className="aspect-[16/9] w-full object-cover"
                 />
               </div>
@@ -99,17 +100,17 @@ export function BlogPage({
             </div>
           </article>
         </div>
-      </main>
+      </div>
     );
   }
 
   return (
-    <main className="min-h-screen bg-[#05050A] pb-24 pt-28 text-[#F4F6FB]">
+    <div className="min-h-screen bg-[#05050A] pb-24 pt-28 text-[#F4F6FB]">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 space-y-8">
         <div className="flex flex-col gap-4 border-b border-white/10 pb-6 md:flex-row md:items-center md:justify-between">
           <div>
             <span className="text-xs font-bold tracking-widest text-[#00D4FF] uppercase">
-              {pick(lang, "Engineering Insights & News", "तकनीकी अंतर्दृष्टि और समाचार")}
+              {pick(lang, "Engineering Insights & Updates", "तकनीकी अंतर्दृष्टि और अपडेट")}
             </span>
             <h1 className="font-display mt-1 text-3xl font-bold tracking-tight sm:text-4xl">
               {pick(lang, "SHAHBAZ TECH LABS Blog", "शाहबाज़ टेक लैब्स ब्लॉग")}
@@ -117,8 +118,8 @@ export function BlogPage({
             <p className="mt-2 text-sm text-[#98A0B8]">
               {pick(
                 lang,
-                "Explore expert articles on software architecture, React 19, full-stack scaling, and digital transformation.",
-                "सॉफ्टवेयर आर्किटेक्चर, रिएक्ट 19 और डिजिटल ट्रांसफॉर्मेशन पर हमारे विशेषज्ञों के लेख पढ़ें।"
+                "Articles and notes on modern web engineering, React, TypeScript, and building practical digital products.",
+                "आधुनिक वेब डेवलपमेंट, रिएक्ट, टाइपस्क्रिप्ट और व्यावहारिक डिजिटल उत्पादों पर लेख और नोट्स।"
               )}
             </p>
           </div>
@@ -190,6 +191,8 @@ export function BlogPage({
                       <img
                         src={cover}
                         alt={title}
+                        loading="lazy"
+                        decoding="async"
                         className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                       />
                     ) : (
@@ -236,6 +239,6 @@ export function BlogPage({
           </div>
         )}
       </div>
-    </main>
+    </div>
   );
 }

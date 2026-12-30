@@ -1182,7 +1182,7 @@ export function AdminContentHubPanel({
                   placeholder="Avatar URL (optional)"
                   value={testForm.avatarUrl}
                   onChange={(e) => setTestForm({ ...testForm, avatarUrl: e.target.value })}
-                  className="flex-1 min-w-[200px] rounded-lg border border-white/15 bg-[#05050A] px-3 py-2 text-[#F4F6FB]"
+                  className="min-w-0 w-full flex-1 rounded-lg border border-white/15 bg-[#05050A] px-3 py-2 text-[#F4F6FB] sm:w-auto sm:min-w-[200px]"
                 />
                 <button
                   type="button"
@@ -1598,7 +1598,7 @@ export function AdminContentHubPanel({
                 placeholder="Keywords (comma-separated)"
                 value={faqKeys}
                 onChange={(e) => setFaqKeys(e.target.value)}
-                className="min-w-[220px] flex-1 rounded-lg border border-white/15 bg-[#05050A] px-3 py-2 text-[#F4F6FB]"
+                className="min-w-0 w-full flex-1 rounded-lg border border-white/15 bg-[#05050A] px-3 py-2 text-[#F4F6FB] sm:w-auto sm:min-w-[220px]"
               />
               <label className="flex cursor-pointer items-center gap-2 text-[#F4F6FB]">
                 <input

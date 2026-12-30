@@ -25,6 +25,14 @@ export const HIDDEN_ABOUT_SETTING_KEYS = new Set<string>([
   "founder_objective",
   "founder_description",
   "founder_photo",
+  "brand_logo",
+  "upi_enabled",
+  "upi_pay_button_visible",
+  "upi_qr_image",
+  "upi_instructions",
+  "whatsapp_floating_enabled",
+  "whatsapp_welcome_message",
+  "maps_location",
   STRUCTURED_SETTING_KEYS.homeProcessSteps,
   STRUCTURED_SETTING_KEYS.studioImages,
   STRUCTURED_SETTING_KEYS.servicesTechStack,
@@ -82,7 +90,7 @@ export const DEFAULT_TECH_STACK: TechStackRow[] = [
   {
     areaEn: "Database",
     areaHi: "डेटाबेस",
-    tools: "File JSON Store / SQLite / PostgreSQL (Neon Free)",
+    tools: "File JSON Store / MongoDB Atlas (Mongoose)",
   },
   { areaEn: "Security", areaHi: "सुरक्षा", tools: "scrypt hashing · Bearer sessions · RBAC" },
   {

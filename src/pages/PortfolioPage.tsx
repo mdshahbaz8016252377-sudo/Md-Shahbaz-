@@ -454,7 +454,7 @@ export function PortfolioPage({
         </div>
         {/* Type Tabs + Search */}
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex w-fit flex-wrap gap-1.5 rounded-xl border border-white/10 bg-[#0C0E18] p-1.5">
+          <div className="flex w-fit max-w-full flex-wrap gap-1.5 rounded-xl border border-white/10 bg-[#0C0E18] p-1.5">
             {([
               { id: "ALL", label: pick(lang, `All (${counts.all})`, `सभी (${counts.all})`) },
               { id: "WEBSITE", label: pick(lang, `Websites (${counts.web})`, `वेबसाइट (${counts.web})`) },
@@ -568,9 +568,9 @@ export function PortfolioPage({
                           </>
                         )}
                       </p>
-                      <h2 className="font-display mt-2 text-lg font-semibold text-[#F4F6FB]">
+                      <h3 className="font-display mt-2 text-lg font-semibold text-[#F4F6FB]">
                         {pick(lang, item.titleEn, item.titleHi)}
-                      </h2>
+                      </h3>
                       <p className="mt-2 line-clamp-3 text-sm leading-relaxed text-[#98A0B8]">
                         {pick(lang, item.summaryEn, item.summaryHi)}
                       </p>

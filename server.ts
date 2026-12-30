@@ -115,14 +115,77 @@ function recalcInvoiceStatus(inv: InvoiceRecord, allPayments: PaymentRecord[]): 
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
+const isProductionEnv = process.env.NODE_ENV === "production";
+
+// Trust a single reverse-proxy hop (e.g. Render) so req.ip reflects the visitor rather than the load balancer.
+if (process.env.RENDER || process.env.TRUST_PROXY === "1" || isProductionEnv) {
+  app.set("trust proxy", 1);
+}
 
 app.disable("x-powered-by");
-app.use(express.json({ limit: "18mb" }));
 
-// Minimal security headers suitable for iframe previews (no X-Frame-Options).
-app.use((_req: Request, res: Response, next: NextFunction) => {
+// Tight JSON body limits by default; allow 18mb only on explicit upload and backup-restore endpoints.
+const largeJsonParser = express.json({ limit: "18mb" });
+const adminJsonParser = express.json({ limit: "2mb" });
+const defaultJsonParser = express.json({ limit: "256kb" });
+const LARGE_BODY_PATHS = new Set([
+  "/api/admin/upload-image",
+  "/api/admin/upload-video",
+  "/api/admin/upload-project-file",
+  "/api/admin/backup/restore",
+]);
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (
+    LARGE_BODY_PATHS.has(req.path) ||
+    /^\/api\/admin\/media\/[^/]+\/replace$/.test(req.path)
+  ) {
+    largeJsonParser(req, res, next);
+    return;
+  }
+  if (req.path.startsWith("/api/admin/")) {
+    adminJsonParser(req, res, next);
+    return;
+  }
+  defaultJsonParser(req, res, next);
+});
+
+// Security headers suitable for iframe previews (intentionally no X-Frame-Options or restrictive frame-ancestors).
+app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
+  const forwardedProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
+  if (req.secure || forwardedProto === "https") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  if (isProductionEnv) {
+    res.setHeader(
+      "Content-Security-Policy",
+      [
+        "default-src 'self'",
+        "base-uri 'self'",
+        "object-src 'none'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' https://fonts.gstatic.com data:",
+        "img-src 'self' data: blob: https:",
+        "media-src 'self' data: blob: https:",
+        "connect-src 'self' https:",
+        "frame-src 'self' https:",
+      ].join("; ")
+    );
+  }
+  if (req.path === "/api" || req.path.startsWith("/api/")) {
+    res.setHeader("X-Robots-Tag", "noindex, nofollow");
+    if (
+      req.path.startsWith("/api/auth/") ||
+      req.path.startsWith("/api/admin/") ||
+      req.path.startsWith("/api/client/") ||
+      req.path.startsWith("/api/notifications/")
+    ) {
+      res.setHeader("Cache-Control", "no-store");
+    }
+  }
   next();
 });
 
@@ -162,17 +225,28 @@ async function uploadToCloudinaryOrLocal(
   folder: string,
   filename: string,
   localDir: string,
-  resourceType: "image" | "video" | "raw" | "auto" = "auto"
-): Promise<{ url: string; publicId?: string }> {
+  resourceType: "image" | "video" | "raw" | "auto" = "auto",
+  options?: { overwrite?: boolean; invalidate?: boolean; publicIdOverride?: string }
+): Promise<{ url: string; publicId?: string; storage: "cloudinary" | "local" }> {
   if (cloudinaryCloudName && cloudinaryApiKey && cloudinaryApiSecret) {
     try {
+      const uploadOptions: Record<string, unknown> = {
+        resource_type: resourceType,
+        timeout: 30000,
+      };
+      if (options?.publicIdOverride) {
+        uploadOptions.public_id = options.publicIdOverride;
+      } else {
+        uploadOptions.folder = `shahbaz_tech_labs/${folder.toLowerCase().replace(/[^a-z0-9_-]/g, "_")}`;
+        // For raw deliverables (.zip/.pdf/.csv/etc.), keep the extension so downloaded URLs retain it.
+        uploadOptions.public_id = resourceType === "raw" ? filename : filename.replace(/\.[^.]+$/, "");
+      }
+      if (options?.overwrite) uploadOptions.overwrite = true;
+      if (options?.invalidate) uploadOptions.invalidate = true;
+
       const result = await new Promise<{ secure_url: string; public_id: string }>((resolve, reject) => {
         const uploadStream = cloudinary.uploader.upload_stream(
-          {
-            folder: `shahbaz_tech_labs/${folder.toLowerCase().replace(/[^a-z0-9_-]/g, "_")}`,
-            resource_type: resourceType,
-            public_id: filename.replace(/\.[^.]+$/, ""),
-          },
+          uploadOptions,
           (err, res) => {
             if (err || !res) reject(err || new Error("Cloudinary stream upload failed"));
             else resolve(res);
@@ -180,9 +254,12 @@ async function uploadToCloudinaryOrLocal(
         );
         uploadStream.end(buf);
       });
-      return { url: result.secure_url, publicId: result.public_id };
+      return { url: result.secure_url, publicId: result.public_id, storage: "cloudinary" };
     } catch (err) {
-      console.error("Cloudinary upload failed, falling back to local storage:", err);
+      console.error(
+        "Cloudinary upload failed, falling back to local storage:",
+        err instanceof Error ? err.message : String(err)
+      );
     }
   }
 
@@ -194,13 +271,13 @@ async function uploadToCloudinaryOrLocal(
   if (!targetPath) throw new Error("Invalid destination filename.");
   fs.writeFileSync(targetPath, buf);
   const prefix = localDir === PUBLIC_UPLOADS_DIR ? "/uploads" : "/project-files";
-  return { url: `${prefix}/${filename}` };
+  return { url: `${prefix}/${filename}`, storage: "local" };
 }
-app.use("/uploads", express.static(PUBLIC_UPLOADS_DIR));
+app.use("/uploads", express.static(PUBLIC_UPLOADS_DIR, { maxAge: "7d" }));
 app.use("/uploads", (_req: Request, res: Response) => {
   res.status(404).json({ error: "Asset not found." });
 });
-app.use("/assets", express.static(PUBLIC_ASSETS_DIR));
+app.use("/assets", express.static(PUBLIC_ASSETS_DIR, { maxAge: "7d" }));
 
 // Phase 4 CMS Helpers (path containment, snapshots, media catalog, backups)
 const MAX_CMS_REVISIONS = 40;
@@ -484,6 +561,25 @@ function listMediaLibrary(db: DatabaseSchema): MediaAssetRecord[] {
     }
   }
 
+  // 3. Cloudinary-hosted (and other remote HTTPS) assets tracked in database mediaAssets
+  for (const rec of db.mediaAssets) {
+    if (!rec || !rec.url || seenUrls.has(rec.url)) continue;
+    if (rec.url.startsWith("/assets/aistudio/") || rec.url.startsWith("/uploads/")) continue;
+    if (!isSafeHttpUrl(rec.url)) continue;
+    const isVid =
+      rec.mediaKind === "video" ||
+      (typeof rec.mimeType === "string" && rec.mimeType.startsWith("video/")) ||
+      /\.(mp4|webm|ogg)(?:$|\?)/i.test(rec.url);
+    seenUrls.add(rec.url);
+    results.push({
+      ...rec,
+      mediaKind: isVid ? "video" : "image",
+      folder: rec.folder || (isVid ? "Videos" : "General"),
+      isProtected: false,
+      createdAt: rec.createdAt || new Date(0).toISOString(),
+    });
+  }
+
   return results.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
@@ -541,7 +637,7 @@ function listServerBackups(): ServerBackupInfo[] {
 
 function writeServerBackupFile(db: DatabaseSchema, exportedBy: string, prefix = "db.backup"): ServerBackupInfo {
   if (!fs.existsSync(BACKUPS_DIR)) {
-    fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+    fs.mkdirSync(BACKUPS_DIR, { recursive: true, mode: 0o700 });
   }
   const stamp = new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 14);
   const safePrefix = prefix.replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 24) || "db.backup";
@@ -551,7 +647,18 @@ function writeServerBackupFile(db: DatabaseSchema, exportedBy: string, prefix = 
     throw new Error("Invalid backup path.");
   }
   const payload = JSON.stringify(buildSanitizedBackupPayload(db, exportedBy), null, 2);
-  fs.writeFileSync(target, payload, "utf8");
+  const tmpPath = `${target}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, payload, { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmpPath, target);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore temp cleanup failure
+    }
+    throw err;
+  }
   return {
     filename,
     sizeBytes: Buffer.byteLength(payload, "utf8"),
@@ -559,13 +666,29 @@ function writeServerBackupFile(db: DatabaseSchema, exportedBy: string, prefix = 
   };
 }
 
-// Simple sliding-window rate limiter (in-memory, zero external dependency).
+// Simple sliding-window rate limiter with bounded memory cleanup.
+const MAX_RATE_BUCKETS = 10_000;
+const MAX_RATE_WINDOW_MS = 15 * 60_000;
 const rateBuckets = new Map<string, number[]>();
+const rateCleanupTimer = setInterval(() => {
+  const now = Date.now();
+  for (const [key, hits] of rateBuckets.entries()) {
+    const active = hits.filter((t) => now - t < MAX_RATE_WINDOW_MS);
+    if (active.length === 0) rateBuckets.delete(key);
+    else if (active.length !== hits.length) rateBuckets.set(key, active);
+  }
+}, 10 * 60_000);
+rateCleanupTimer.unref();
+
 function rateLimit(keyPrefix: string, maxRequests: number, windowMs: number) {
   return (req: Request, res: Response, next: NextFunction) => {
     const ip = req.ip || req.socket.remoteAddress || "local";
     const bucketKey = `${keyPrefix}:${ip}`;
     const now = Date.now();
+    if (rateBuckets.size >= MAX_RATE_BUCKETS && !rateBuckets.has(bucketKey)) {
+      const oldestKey = rateBuckets.keys().next().value;
+      if (oldestKey) rateBuckets.delete(oldestKey);
+    }
     const hits = (rateBuckets.get(bucketKey) || []).filter((t) => now - t < windowMs);
     if (hits.length >= maxRequests) {
       res.status(429).json({
@@ -577,6 +700,21 @@ function rateLimit(keyPrefix: string, maxRequests: number, windowMs: number) {
     rateBuckets.set(bucketKey, hits);
     next();
   };
+}
+
+// Precomputed dummy password hash for uniform login timing when an account is not found.
+const DUMMY_PASSWORD_HASH = hashPassword(crypto.randomBytes(24).toString("hex"));
+
+function pruneStaleResetTokens(db: DatabaseSchema): void {
+  const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
+  db.passwordResetTokens = db.passwordResetTokens.filter((rec) => {
+    if (rec.usedAt) {
+      const usedMs = Date.parse(rec.usedAt);
+      return !Number.isNaN(usedMs) && usedMs > cutoffMs;
+    }
+    const expMs = Date.parse(rec.expiresAt);
+    return !Number.isNaN(expMs) && expMs > cutoffMs;
+  });
 }
 
 // Helper to initialize Gemini AI client on server only.
@@ -805,6 +943,12 @@ app.get("/sitemap.xml", (_req: Request, res: Response) => {
     }
   }
 
+  // Built-in public legal & policy pages
+  const policyMod = toSitemapDate(db.cmsPublishedAt);
+  pushEntry("/privacy-policy", policyMod, "yearly", "0.4");
+  pushEntry("/terms", policyMod, "yearly", "0.4");
+  pushEntry("/refund-policy", policyMod, "yearly", "0.4");
+
   // Published blog posts
   const publishedPosts = [...db.blogPosts]
     .filter((b) => b.status === "PUBLISHED" && b.slug)
@@ -858,6 +1002,431 @@ app.get("/sitemap.xml", (_req: Request, res: Response) => {
   res.setHeader("Cache-Control", "public, max-age=3600");
   res.send(xml);
 });
+
+app.get("/robots.txt", (_req: Request, res: Response) => {
+  const baseUrl = resolveCanonicalBaseUrl();
+  const robotsTxt = [
+    "User-agent: *",
+    "Allow: /",
+    "Disallow: /admin",
+    "Disallow: /portal",
+    "Disallow: /client",
+    "Disallow: /api/",
+    "",
+    `Sitemap: ${baseUrl}/sitemap.xml`,
+    "",
+  ].join("\n");
+  res.status(200);
+  res.setHeader("Content-Type", "text/plain; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  res.send(robotsTxt);
+});
+
+interface ResolvedRouteSeo {
+  title: string;
+  description: string;
+  keywords: string;
+  canonicalUrl: string;
+  ogType: "website" | "article";
+  ogImage: string;
+  robots: string;
+  noIndex: boolean;
+  jsonLd: Record<string, unknown> | null;
+}
+
+function buildOrgJsonLd(baseUrl: string): Record<string, unknown> {
+  return {
+    "@type": "Organization",
+    "@id": `${baseUrl}/#organization`,
+    name: "SHAHBAZ TECH LABS",
+    slogan: "Innovating Ideas. Building the Future.",
+    url: `${baseUrl}/`,
+    logo: `${baseUrl}/assets/aistudio/IMG_20261223_213523_c17af352.jpg`,
+    email: "Mdshahbaz8016252377@gmail.com",
+    telephone: "+91 8016252377",
+    founder: {
+      "@type": "Person",
+      name: "MD SHAHBAZ",
+      jobTitle: "Founder & CEO",
+      sameAs: ["https://www.linkedin.com/in/mohammad-shahbaz-847184236/"],
+    },
+    address: {
+      "@type": "PostalAddress",
+      streetAddress: "Alam Nagar, Sahi Road, Burnpur",
+      addressLocality: "Asansol",
+      addressRegion: "West Bengal",
+      postalCode: "713325",
+      addressCountry: "IN",
+    },
+    sameAs: [
+      "https://www.instagram.com/shahbazcontentstudio?evlk=MWZsejE4ZDQ0aDUybg==",
+      "https://www.linkedin.com/in/mohammad-shahbaz-847184236/",
+    ],
+  };
+}
+
+function resolveRouteSeo(pathname: string): ResolvedRouteSeo {
+  const db = loadDb();
+  const baseUrl = resolveCanonicalBaseUrl();
+  const defaultOg = `${baseUrl}/assets/aistudio/IMG_20261223_213523_c17af352.jpg`;
+  const clean = pathname.replace(/\/+$/, "").toLowerCase() || "/";
+  const orgNode = buildOrgJsonLd(baseUrl);
+
+  const toAbs = (raw?: string): string => {
+    if (!raw) return defaultOg;
+    if (/^https?:\/\//i.test(raw)) return raw;
+    if (raw.startsWith("/")) return `${baseUrl}${raw}`;
+    return defaultOg;
+  };
+
+  // Private routes: strictly noindex, nofollow
+  if (clean === "/admin" || clean.startsWith("/admin/")) {
+    return {
+      title: "Admin Console | SHAHBAZ TECH LABS",
+      description: "Private administration console for SHAHBAZ TECH LABS.",
+      keywords: "",
+      canonicalUrl: "",
+      ogType: "website",
+      ogImage: defaultOg,
+      robots: "noindex, nofollow",
+      noIndex: true,
+      jsonLd: null,
+    };
+  }
+  if (clean === "/portal" || clean.startsWith("/portal/") || clean === "/client" || clean.startsWith("/client/")) {
+    return {
+      title: "Client Portal & Login | SHAHBAZ TECH LABS",
+      description: "Private client dashboard and login portal for SHAHBAZ TECH LABS.",
+      keywords: "",
+      canonicalUrl: "",
+      ogType: "website",
+      ogImage: defaultOg,
+      robots: "noindex, nofollow",
+      noIndex: true,
+      jsonLd: null,
+    };
+  }
+
+  // Individual published blog posts
+  if (clean.startsWith("/blog/")) {
+    const slug = clean.slice("/blog/".length).split("/")[0];
+    const post = db.blogPosts.find((b) => b.slug.toLowerCase() === slug && b.status === "PUBLISHED");
+    if (post) {
+      const canonicalUrl = `${baseUrl}/blog/${encodeURIComponent(post.slug)}`;
+      return {
+        title: `${post.titleEn} | SHAHBAZ TECH LABS`,
+        description: (post.excerptEn || "").slice(0, 160),
+        keywords: post.category || "web development blog, SHAHBAZ TECH LABS",
+        canonicalUrl,
+        ogType: "article",
+        ogImage: toAbs(post.coverImageUrl),
+        robots: "index, follow",
+        noIndex: false,
+        jsonLd: {
+          "@context": "https://schema.org",
+          "@graph": [
+            orgNode,
+            {
+              "@type": "BlogPosting",
+              headline: post.titleEn,
+              description: post.excerptEn,
+              url: canonicalUrl,
+              datePublished: post.publishedAt,
+              dateModified: post.updatedAt || post.publishedAt,
+              author: { "@type": "Person", name: post.authorName || "MD SHAHBAZ" },
+              publisher: { "@id": `${baseUrl}/#organization` },
+            },
+          ],
+        },
+      };
+    }
+  }
+
+  // Individual published portfolio projects
+  if (clean.startsWith("/project/")) {
+    const slug = clean.slice("/project/".length).split("/")[0];
+    const proj = db.portfolio.find(
+      (p) =>
+        (p.slug.toLowerCase() === slug || p.id.toLowerCase() === slug) &&
+        p.isPublished &&
+        (!p.projectStatus || p.projectStatus === "PUBLISHED")
+    );
+    if (proj) {
+      const canonicalUrl = `${baseUrl}/project/${encodeURIComponent(proj.slug)}`;
+      return {
+        title: `${proj.titleEn} | SHAHBAZ TECH LABS`,
+        description: (proj.summaryEn || "").slice(0, 160),
+        keywords: [proj.projectCategory || proj.category, ...proj.techStack].join(", "),
+        canonicalUrl,
+        ogType: "website",
+        ogImage: toAbs(proj.thumbnailUrl),
+        robots: "index, follow",
+        noIndex: false,
+        jsonLd: {
+          "@context": "https://schema.org",
+          "@graph": [
+            orgNode,
+            {
+              "@type": "CreativeWork",
+              name: proj.titleEn,
+              description: proj.summaryEn,
+              url: canonicalUrl,
+              creator: { "@id": `${baseUrl}/#organization` },
+              keywords: proj.techStack.join(", "),
+            },
+          ],
+        },
+      };
+    }
+  }
+
+  // Custom published CMS pages
+  if (clean.startsWith("/page/")) {
+    const slug = clean.slice("/page/".length).split("/")[0];
+    const page = db.pages.find((p) => p.slug.toLowerCase() === slug && !p.isSystemPage && p.status === "PUBLISHED");
+    if (page) {
+      const canonicalUrl = page.seo?.canonicalUrl && /^https?:\/\//i.test(page.seo.canonicalUrl)
+        ? page.seo.canonicalUrl
+        : `${baseUrl}/page/${encodeURIComponent(page.slug)}`;
+      const isNoIndex = Boolean(page.seo?.noIndex);
+      return {
+        title: page.seo?.metaTitleEn || `${page.titleEn} | SHAHBAZ TECH LABS`,
+        description: page.seo?.metaDescriptionEn || `${page.titleEn} — SHAHBAZ TECH LABS.`,
+        keywords: isNoIndex ? "" : page.seo?.keywords || "",
+        canonicalUrl: isNoIndex ? "" : canonicalUrl,
+        ogType: "website",
+        ogImage: toAbs(page.seo?.ogImageUrl),
+        robots: isNoIndex ? "noindex, nofollow" : "index, follow",
+        noIndex: isNoIndex,
+        jsonLd: isNoIndex
+          ? null
+          : {
+              "@context": "https://schema.org",
+              "@graph": [
+                orgNode,
+                {
+                  "@type": "BreadcrumbList",
+                  itemListElement: [
+                    { "@type": "ListItem", position: 1, name: "Home", item: `${baseUrl}/` },
+                    { "@type": "ListItem", position: 2, name: page.titleEn, item: canonicalUrl },
+                  ],
+                },
+              ],
+            },
+      };
+    }
+  }
+
+  // Canonical mapping for known system pages & aliases
+  let slugKey = "home";
+  let canonicalPath = "/";
+  let isAlias = false;
+
+  if (clean === "/") {
+    slugKey = "home";
+    canonicalPath = "/";
+  } else if (clean === "/services") {
+    slugKey = "services";
+    canonicalPath = "/services";
+  } else if (clean === "/portfolio") {
+    slugKey = "portfolio";
+    canonicalPath = "/portfolio";
+  } else if (clean === "/project" || clean === "/project-vault") {
+    slugKey = "portfolio";
+    canonicalPath = "/portfolio";
+    isAlias = true;
+  } else if (clean === "/pricing") {
+    slugKey = "pricing";
+    canonicalPath = "/pricing";
+  } else if (clean === "/payment") {
+    slugKey = "payment";
+    canonicalPath = "/payment";
+  } else if (clean === "/pay" || clean === "/upi") {
+    slugKey = "payment";
+    canonicalPath = "/payment";
+    isAlias = true;
+  } else if (clean === "/about") {
+    slugKey = "about";
+    canonicalPath = "/about";
+  } else if (clean === "/contact") {
+    slugKey = "contact";
+    canonicalPath = "/contact";
+  } else if (clean === "/blog") {
+    slugKey = "blog";
+    canonicalPath = "/blog";
+  } else if (
+    clean === "/privacy-policy" ||
+    clean === "/privacy" ||
+    clean === "/terms" ||
+    clean === "/terms-and-conditions" ||
+    clean === "/refund-policy" ||
+    clean === "/refund" ||
+    clean === "/cancellation-policy"
+  ) {
+    const isPrivacy = clean === "/privacy-policy" || clean === "/privacy";
+    const isTerms = clean === "/terms" || clean === "/terms-and-conditions";
+    const legalPath = isPrivacy ? "/privacy-policy" : isTerms ? "/terms" : "/refund-policy";
+    const isAliasLegal = clean !== legalPath;
+    const title = isPrivacy
+      ? "Privacy Policy | SHAHBAZ TECH LABS"
+      : isTerms
+        ? "Terms & Conditions | SHAHBAZ TECH LABS"
+        : "Refund, Cancellation & Payment Policy | SHAHBAZ TECH LABS";
+    const description = isPrivacy
+      ? "How SHAHBAZ TECH LABS handles contact enquiries, client portal records, local language settings, and manual payment proofs."
+      : isTerms
+        ? "Terms for using the SHAHBAZ TECH LABS website, interactive concept demos, project estimates, and client portal."
+        : "Details on manual INR UPI/bank transfer verification, third-party costs, and cancellation/refund requests at SHAHBAZ TECH LABS.";
+    const canonicalUrl = `${baseUrl}${legalPath}`;
+    return {
+      title,
+      description,
+      keywords: "SHAHBAZ TECH LABS, policy, India web development",
+      canonicalUrl,
+      ogType: "website",
+      ogImage: defaultOg,
+      robots: isAliasLegal ? "noindex, follow" : "index, follow",
+      noIndex: false,
+      jsonLd: {
+        "@context": "https://schema.org",
+        "@graph": [
+          orgNode,
+          {
+            "@type": "BreadcrumbList",
+            itemListElement: [
+              { "@type": "ListItem", position: 1, name: "Home", item: `${baseUrl}/` },
+              { "@type": "ListItem", position: 2, name: title.split("|")[0].trim(), item: canonicalUrl },
+            ],
+          },
+        ],
+      },
+    };
+  } else {
+    // Unknown route fallback: avoid indexing duplicate SPA shells
+    const homePage = db.pages.find((p) => p.slug === "home");
+    return {
+      title: homePage?.seo?.metaTitleEn || "SHAHBAZ TECH LABS | Web Development Agency in India",
+      description:
+        homePage?.seo?.metaDescriptionEn ||
+        "Innovating Ideas. Building the Future. Web development agency in Asansol, India building responsive websites, bilingual CMS, client portals, and INR billing.",
+      keywords: "",
+      canonicalUrl: `${baseUrl}/`,
+      ogType: "website",
+      ogImage: defaultOg,
+      robots: "noindex, follow",
+      noIndex: true,
+      jsonLd: null,
+    };
+  }
+
+  const sysPage = db.pages.find((p) => p.slug === slugKey);
+  const seo = sysPage?.seo;
+  const pageIsNoIndex = Boolean(seo?.noIndex) || sysPage?.status !== "PUBLISHED";
+  const canonicalUrl =
+    seo?.canonicalUrl && /^https?:\/\//i.test(seo.canonicalUrl)
+      ? seo.canonicalUrl
+      : `${baseUrl}${canonicalPath}`;
+  const title = seo?.metaTitleEn || "SHAHBAZ TECH LABS | Web Development Agency in India";
+  const description =
+    seo?.metaDescriptionEn ||
+    "Innovating Ideas. Building the Future. Web development agency in Asansol, India building responsive websites, bilingual CMS, client portals, and INR billing.";
+  const robots = pageIsNoIndex ? "noindex, nofollow" : isAlias ? "noindex, follow" : "index, follow";
+
+  const jsonLd: Record<string, unknown> | null = pageIsNoIndex
+    ? null
+    : slugKey === "home"
+      ? {
+          "@context": "https://schema.org",
+          "@graph": [
+            orgNode,
+            {
+              "@type": "WebSite",
+              "@id": `${baseUrl}/#website`,
+              name: "SHAHBAZ TECH LABS",
+              url: `${baseUrl}/`,
+              inLanguage: ["en-IN", "hi-IN"],
+              publisher: { "@id": `${baseUrl}/#organization` },
+            },
+          ],
+        }
+      : {
+          "@context": "https://schema.org",
+          "@graph": [
+            orgNode,
+            {
+              "@type": "BreadcrumbList",
+              itemListElement: [
+                { "@type": "ListItem", position: 1, name: "Home", item: `${baseUrl}/` },
+                {
+                  "@type": "ListItem",
+                  position: 2,
+                  name: title.split("|")[0].trim() || slugKey,
+                  item: canonicalUrl,
+                },
+              ],
+            },
+          ],
+        };
+
+  return {
+    title,
+    description,
+    keywords: pageIsNoIndex ? "" : seo?.keywords || "",
+    canonicalUrl: pageIsNoIndex ? "" : canonicalUrl,
+    ogType: "website",
+    ogImage: toAbs(seo?.ogImageUrl),
+    robots,
+    noIndex: pageIsNoIndex || isAlias,
+    jsonLd,
+  };
+}
+
+function injectSeoIntoHtml(template: string, seo: ResolvedRouteSeo): string {
+  const esc = escapeXml;
+  let html = template;
+
+  // Remove previously injected tags (never touch google-site-verification)
+  html = html.replace(/<title>[\s\S]*?<\/title>/i, "");
+  html = html.replace(/<meta\s[^>]*name="(?:description|keywords|robots|twitter:[^"]+)"[^>]*\/?>/gi, "");
+  html = html.replace(/<meta\s[^>]*property="og:[^"]+"[^>]*\/?>/gi, "");
+  html = html.replace(/<link\s[^>]*rel="canonical"[^>]*\/?>/gi, "");
+  html = html.replace(/<script\s[^>]*id="stl-jsonld"[^>]*>[\s\S]*?<\/script>/gi, "");
+
+  const tags: string[] = [
+    `<title>${esc(seo.title)}</title>`,
+    `<meta name="description" content="${esc(seo.description)}" />`,
+  ];
+  if (seo.keywords) {
+    tags.push(`<meta name="keywords" content="${esc(seo.keywords)}" />`);
+  }
+  tags.push(`<meta name="robots" content="${esc(seo.robots)}" />`);
+  if (seo.canonicalUrl) {
+    tags.push(`<link rel="canonical" href="${esc(seo.canonicalUrl)}" />`);
+  }
+  tags.push(
+    `<meta property="og:site_name" content="SHAHBAZ TECH LABS" />`,
+    `<meta property="og:type" content="${esc(seo.ogType)}" />`,
+    `<meta property="og:locale" content="en_IN" />`
+  );
+  if (seo.canonicalUrl) {
+    tags.push(`<meta property="og:url" content="${esc(seo.canonicalUrl)}" />`);
+  }
+  tags.push(
+    `<meta property="og:title" content="${esc(seo.title)}" />`,
+    `<meta property="og:description" content="${esc(seo.description)}" />`,
+    `<meta property="og:image" content="${esc(seo.ogImage)}" />`,
+    `<meta name="twitter:card" content="summary_large_image" />`,
+    `<meta name="twitter:title" content="${esc(seo.title)}" />`,
+    `<meta name="twitter:description" content="${esc(seo.description)}" />`,
+    `<meta name="twitter:image" content="${esc(seo.ogImage)}" />`
+  );
+  if (seo.jsonLd) {
+    const safeJson = JSON.stringify(seo.jsonLd).replace(/</g, "\\u003c");
+    tags.push(`<script id="stl-jsonld" type="application/ld+json">${safeJson}</script>`);
+  }
+
+  return html.replace(/<\/head>/i, `    ${tags.join("\n    ")}\n  </head>`);
+}
 
 // Public read-only coupon validator (never exposes disabled or full coupon lists)
 app.post(
@@ -1109,7 +1678,10 @@ app.post(
     }
 
     const user = db.users.find((u) => u.email.toLowerCase() === emailLower && u.isActive);
-    if (!user || !verifyPassword(parsed.data.password, user.passwordHash)) {
+    const passwordMatches = user
+      ? verifyPassword(parsed.data.password, user.passwordHash)
+      : (verifyPassword(parsed.data.password, DUMMY_PASSWORD_HASH), false);
+    if (!user || !passwordMatches) {
       const locked = recordFailedLogin(emailLower, ip);
       addAuditLog(
         db,
@@ -1231,9 +1803,11 @@ app.post(
     }
 
     tokenRec.usedAt = new Date().toISOString();
+    pruneStaleResetTokens(db);
     user.passwordHash = hashPassword(parsed.data.newPassword);
     user.passwordChangedAt = new Date().toISOString();
     revokeAllUserSessions(user.id);
+    clearFailedLogins(user.email, req.ip || req.socket.remoteAddress || "local");
     addAuditLog(
       db,
       user.name,
@@ -1308,6 +1882,22 @@ app.post(
     const token = extractBearerToken(req);
     const session = resolveSession(token);
     const db = loadDb();
+    const emailLower = parsed.data.email.toLowerCase();
+    const serviceNorm = parsed.data.serviceInterest.trim().toLowerCase();
+    const messageNorm = parsed.data.message.trim().toLowerCase();
+    const isDuplicate = db.enquiries.some((existing) => {
+      if (existing.email.toLowerCase() !== emailLower) return false;
+      if (existing.serviceInterest.trim().toLowerCase() !== serviceNorm) return false;
+      if (existing.message.trim().toLowerCase() !== messageNorm) return false;
+      const ageMs = Date.now() - Date.parse(existing.createdAt);
+      return Number.isFinite(ageMs) && ageMs >= 0 && ageMs < 60_000;
+    });
+    if (isDuplicate) {
+      res.status(409).json({
+        error: "Your enquiry was already submitted. Please wait a moment before sending it again.",
+      });
+      return;
+    }
     const ts = new Date().toISOString();
 
     const enquiry = {
@@ -1399,6 +1989,21 @@ app.post(
     }
     const db = loadDb();
     const u = req.authUser!;
+    const serviceNorm = parsed.data.serviceInterest.trim().toLowerCase();
+    const messageNorm = parsed.data.message.trim().toLowerCase();
+    const isDuplicate = db.enquiries.some((existing) => {
+      if (existing.userId !== u.id && existing.email.toLowerCase() !== u.email.toLowerCase()) return false;
+      if (existing.serviceInterest.trim().toLowerCase() !== serviceNorm) return false;
+      if (existing.message.trim().toLowerCase() !== messageNorm) return false;
+      const ageMs = Date.now() - Date.parse(existing.createdAt);
+      return Number.isFinite(ageMs) && ageMs >= 0 && ageMs < 60_000;
+    });
+    if (isDuplicate) {
+      res.status(409).json({
+        error: "Duplicate enquiry detected. Please wait a moment before resubmitting.",
+      });
+      return;
+    }
     const ts = new Date().toISOString();
     const enquiry = {
       id: makeId("enq"),
@@ -1526,6 +2131,23 @@ app.post("/api/client/payments", requireAuth, (req: AuthedRequest, res: Response
     res.status(400).json({ error: "Cannot submit payment for a draft or cancelled invoice." });
     return;
   }
+  const enrichedInv = enrichInvoice(invoice, db.payments);
+  if (invoice.status === "PAID" || (invoice.totalInr > 0 && (enrichedInv.balanceDueInr ?? invoice.totalInr) <= 0)) {
+    res.status(400).json({ error: "This invoice is already fully paid." });
+    return;
+  }
+  const normalizedUtr = parsed.data.referenceUtr.trim().toUpperCase();
+  const duplicatePay = db.payments.find(
+    (p) =>
+      p.referenceUtr.trim().toUpperCase() === normalizedUtr &&
+      (p.status === "PENDING_VERIFICATION" || p.status === "VERIFIED")
+  );
+  if (duplicatePay) {
+    res.status(409).json({
+      error: "This UTR / transaction reference has already been submitted and cannot be duplicated.",
+    });
+    return;
+  }
   const payment = {
     id: makeId("pay"),
     invoiceId: invoice.id,
@@ -1534,7 +2156,7 @@ app.post("/api/client/payments", requireAuth, (req: AuthedRequest, res: Response
     clientName: invoice.clientName,
     amountInr: parsed.data.amountInr,
     method: parsed.data.method as PaymentMethod,
-    referenceUtr: parsed.data.referenceUtr,
+    referenceUtr: normalizedUtr,
     proofNote: parsed.data.proofNote,
     status: "PENDING_VERIFICATION" as const,
     paidAt: new Date().toISOString(),
@@ -1737,6 +2359,7 @@ app.post("/api/admin/users/:id/reset-token", requireAdmin, (req: AuthedRequest, 
     return;
   }
   const nowIso = new Date().toISOString();
+  pruneStaleResetTokens(db);
   for (const rec of db.passwordResetTokens) {
     if (rec.userId === target.id && !rec.usedAt) {
       rec.usedAt = nowIso;
@@ -1895,9 +2518,9 @@ app.post(
       saveDb(db);
 
       res.status(201).json({ ok: true, url, asset });
-    } catch (err: any) {
-      console.error("Image upload error:", err);
-      res.status(500).json({ error: err?.message || "Failed to upload image." });
+    } catch (err) {
+      console.error("Image upload error:", err instanceof Error ? err.message : String(err));
+      res.status(500).json({ error: "Failed to upload image." });
     }
   }
 );
@@ -1966,9 +2589,9 @@ app.post(
       addAuditLog(db, req.authUser!.name, "UPLOAD_VIDEO", "MEDIA", filename, `Uploaded video ${url}`);
       saveDb(db);
       res.status(201).json({ ok: true, url, asset });
-    } catch (err: any) {
-      console.error("Video upload error:", err);
-      res.status(500).json({ error: err?.message || "Failed to upload video." });
+    } catch (err) {
+      console.error("Video upload error:", err instanceof Error ? err.message : String(err));
+      res.status(500).json({ error: "Failed to upload video." });
     }
   }
 );
@@ -2032,7 +2655,7 @@ app.post(
       });
       return;
     }
-    const dataMatch = /^data:[a-zA-Z0-9/+.-]+;base64,([A-Za-z0-9+/=]+)$/.exec(
+    const dataMatch = /^data:[a-zA-Z0-9/+.-]*;base64,([A-Za-z0-9+/=]+)$/.exec(
       parsed.data.dataUrl.trim()
     );
     if (!dataMatch) {
@@ -2088,9 +2711,9 @@ app.post(
       );
       saveDb(db);
       res.status(201).json({ ok: true, file: fileRecord });
-    } catch (err: any) {
-      console.error("Project file upload error:", err);
-      res.status(500).json({ error: err?.message || "Failed to upload project file." });
+    } catch (err) {
+      console.error("Project file upload error:", err instanceof Error ? err.message : String(err));
+      res.status(500).json({ error: "Failed to upload project file." });
     }
   }
 );
@@ -2115,10 +2738,20 @@ app.get("/api/admin/project-files/:filename", requireAdmin, (req: AuthedRequest,
     }
   }
 
-  // If stored file record has a Cloudinary / remote HTTPS URL, redirect to it
-  if (matchedFile?.url && (matchedFile.url.startsWith("http://") || matchedFile.url.startsWith("https://"))) {
-    res.redirect(matchedFile.url);
-    return;
+  // If stored file record has a trusted HTTPS Cloudinary URL, redirect to it safely
+  if (matchedFile?.url) {
+    try {
+      const parsedUrl = new URL(matchedFile.url);
+      if (
+        parsedUrl.protocol === "https:" &&
+        (parsedUrl.hostname === "res.cloudinary.com" || parsedUrl.hostname.endsWith(".cloudinary.com"))
+      ) {
+        res.redirect(parsedUrl.toString());
+        return;
+      }
+    } catch {
+      // ignore invalid remote URL and fall through to local storage check
+    }
   }
 
   // Local disk fallback
@@ -2128,8 +2761,8 @@ app.get("/api/admin/project-files/:filename", requireAdmin, (req: AuthedRequest,
     return;
   }
 
-  // If Cloudinary is configured, check if publicId is known or construct standard raw path
-  const publicId = matchedFile?.cloudinaryPublicId || (cloudinaryCloudName ? `shahbaz_tech_labs/projectfiles/${filename.replace(/\.[^.]+$/, "")}` : null);
+  // If Cloudinary is configured, construct raw path (prefer stored publicId, then filename with extension)
+  const publicId = matchedFile?.cloudinaryPublicId || (cloudinaryCloudName ? `shahbaz_tech_labs/projectfiles/${filename}` : null);
   if (cloudinaryCloudName && publicId) {
     const cloudUrl = cloudinary.url(publicId, {
       resource_type: "raw",
@@ -2165,15 +2798,27 @@ app.delete("/api/admin/project-files/:filename", requireAdmin, async (req: Authe
     }
   }
 
-  // Remove corresponding Cloudinary raw resource using its public ID
-  const publicId = matchedFile?.cloudinaryPublicId || (cloudinaryCloudName ? `shahbaz_tech_labs/projectfiles/${filename.replace(/\.[^.]+$/, "")}` : null);
-  if (cloudinaryCloudName && publicId) {
-    try {
-      await cloudinary.uploader.destroy(publicId, {
-        resource_type: "raw",
-      });
-    } catch (err) {
-      console.error("Cloudinary project file destroy failed:", err);
+  // Remove corresponding Cloudinary raw resource (try stored publicId, new ext-preserving id, and legacy stripped id)
+  if (cloudinaryCloudName) {
+    const candidateIds = matchedFile?.cloudinaryPublicId
+      ? [matchedFile.cloudinaryPublicId]
+      : Array.from(
+          new Set([
+            `shahbaz_tech_labs/projectfiles/${filename}`,
+            `shahbaz_tech_labs/projectfiles/${filename.replace(/\.[^.]+$/, "")}`,
+          ])
+        );
+    for (const pid of candidateIds) {
+      try {
+        await cloudinary.uploader.destroy(pid, {
+          resource_type: "raw",
+        });
+      } catch (err) {
+        console.error(
+          "Cloudinary project file destroy failed:",
+          err instanceof Error ? err.message : String(err)
+        );
+      }
     }
   }
 
@@ -2260,7 +2905,12 @@ app.put(
         target.folder || (isVideo ? "Videos" : "General"),
         target.filename,
         PUBLIC_UPLOADS_DIR,
-        isVideo ? "video" : "image"
+        isVideo ? "video" : "image",
+        {
+          overwrite: true,
+          invalidate: true,
+          publicIdOverride: target.cloudinaryPublicId || undefined,
+        }
       );
 
       let stored = db.mediaAssets.find((m) => m.url === target.url);
@@ -2269,14 +2919,15 @@ app.put(
         db.mediaAssets.unshift(stored);
       }
       stored.url = uploadResult.url;
+      stored.mimeType = isVideo ? `video/${ext}` : ext === "jpg" ? "image/jpeg" : `image/${ext}`;
       stored.sizeBytes = buf.length;
       stored.cloudinaryPublicId = uploadResult.publicId;
       addAuditLog(db, req.authUser!.name, "REPLACE_MEDIA", "MEDIA", target.filename, `Replaced file ${target.url}`);
       saveDb(db);
       res.json({ ok: true, asset: stored });
-    } catch (err: any) {
-      console.error("Media replacement error:", err);
-      res.status(500).json({ error: err?.message || "Failed to replace media asset." });
+    } catch (err) {
+      console.error("Media replacement error:", err instanceof Error ? err.message : String(err));
+      res.status(500).json({ error: "Failed to replace media asset." });
     }
   }
 );
@@ -2334,17 +2985,22 @@ app.delete("/api/admin/media/:id", requireAdmin, async (req: AuthedRequest, res:
   }
   if (target.cloudinaryPublicId) {
     try {
-      await cloudinary.uploader.destroy(target.cloudinaryPublicId);
+      const isVideo = target.mediaKind === "video" || /\.(mp4|webm|ogg)$/i.test(target.filename);
+      await cloudinary.uploader.destroy(target.cloudinaryPublicId, {
+        resource_type: isVideo ? "video" : "image",
+      });
     } catch (err) {
-      console.error("Cloudinary asset destroy failed:", err);
+      console.error(
+        "Cloudinary asset destroy failed:",
+        err instanceof Error ? err.message : String(err)
+      );
     }
-  } else {
-    const filePath = resolveSafeChildPath(PUBLIC_UPLOADS_DIR, target.filename);
-    if (filePath && fs.existsSync(filePath)) {
-      try {
-        fs.unlinkSync(filePath);
-      } catch {}
-    }
+  }
+  const filePath = resolveSafeChildPath(PUBLIC_UPLOADS_DIR, target.filename);
+  if (filePath && fs.existsSync(filePath)) {
+    try {
+      fs.unlinkSync(filePath);
+    } catch {}
   }
   db.mediaAssets = db.mediaAssets.filter((m) => m.url !== target.url);
   addAuditLog(db, req.authUser!.name, "DELETE_MEDIA", "MEDIA", target.filename, `Deleted uploaded file ${target.url}`);
@@ -4464,6 +5120,15 @@ const projectFileRecordSchema = z.object({
   mimeType: z.string().trim().min(1).max(80),
   sizeBytes: z.number().int().min(1).max(20_000_000),
   uploadedAt: z.string().trim().max(40),
+  url: z
+    .string()
+    .trim()
+    .max(1200)
+    .optional()
+    .refine((v) => !v || isSafeHttpUrl(v) || /^\/project-files\/[a-zA-Z0-9._-]+$/.test(v), {
+      message: "Invalid project file URL.",
+    }),
+  cloudinaryPublicId: z.string().trim().max(260).optional(),
 });
 
 const portfolioSchema = z.object({
@@ -4530,10 +5195,16 @@ function isPrivateOrReservedIp(rawIp: string): boolean {
       const mapped = cleaned.slice(7);
       if (net.isIP(mapped) === 4) return isPrivateOrReservedIpv4(mapped);
     }
+    if (/^::\d+\.\d+\.\d+\.\d+$/.test(cleaned)) {
+      const mapped = cleaned.slice(2);
+      if (net.isIP(mapped) === 4) return isPrivateOrReservedIpv4(mapped);
+    }
     if (cleaned.startsWith("fc") || cleaned.startsWith("fd")) return true; // ULA fc00::/7
     if (/^fe[89ab]/.test(cleaned)) return true; // fe80::/10 link-local
     if (cleaned.startsWith("ff")) return true; // multicast
     if (cleaned.startsWith("2001:db8:")) return true; // documentation
+    if (cleaned.startsWith("2002:") || cleaned.startsWith("2001:0:") || cleaned.startsWith("2001:0000:")) return true; // 6to4 / Teredo
+    if (cleaned.startsWith("64:ff9b:")) return true; // NAT64
     return false;
   }
   return true;
@@ -4812,7 +5483,11 @@ const fetchUrlMetadataSchema = z.object({
   url: z.string().trim().min(4).max(1200),
 });
 
-app.post("/api/admin/portfolio/fetch-url-metadata", requireAdmin, async (req: AuthedRequest, res: Response) => {
+app.post(
+  "/api/admin/portfolio/fetch-url-metadata",
+  requireAdmin,
+  rateLimit("url_meta", 20, 60_000),
+  async (req: AuthedRequest, res: Response) => {
   const parsed = fetchUrlMetadataSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ ok: false, error: "Please enter a valid website URL." });
@@ -5692,6 +6367,23 @@ app.post("/api/admin/payments", requireAdmin, (req: AuthedRequest, res: Response
     res.status(400).json({ error: "Cannot record payments against a draft or cancelled invoice." });
     return;
   }
+  const enrichedInv = enrichInvoice(invoice, db.payments);
+  if (invoice.status === "PAID" || (invoice.totalInr > 0 && (enrichedInv.balanceDueInr ?? invoice.totalInr) <= 0)) {
+    res.status(400).json({ error: "This invoice is already fully paid." });
+    return;
+  }
+  const normalizedUtr = parsed.data.referenceUtr.trim().toUpperCase();
+  const duplicatePay = db.payments.find(
+    (p) =>
+      p.referenceUtr.trim().toUpperCase() === normalizedUtr &&
+      (p.status === "PENDING_VERIFICATION" || p.status === "VERIFIED")
+  );
+  if (duplicatePay) {
+    res.status(409).json({
+      error: "A pending or verified payment with this UTR / reference already exists.",
+    });
+    return;
+  }
   const payment = {
     id: makeId("pay"),
     invoiceId: invoice.id,
@@ -5700,7 +6392,7 @@ app.post("/api/admin/payments", requireAdmin, (req: AuthedRequest, res: Response
     clientName: invoice.clientName,
     amountInr: parsed.data.amountInr,
     method: parsed.data.method as PaymentMethod,
-    referenceUtr: parsed.data.referenceUtr,
+    referenceUtr: normalizedUtr,
     proofNote: parsed.data.proofNote,
     status: "PENDING_VERIFICATION" as const,
     paidAt: new Date().toISOString(),
@@ -5746,12 +6438,32 @@ app.patch("/api/admin/payments/:id/verify", requireAdmin, (req: AuthedRequest, r
     res.status(404).json({ error: "Payment record not found." });
     return;
   }
+  const invoice = db.invoices.find((i) => i.id === payment.invoiceId);
+  if (parsed.data.decision === "VERIFIED") {
+    if (invoice && invoice.status === "CANCELLED") {
+      res.status(400).json({ error: "Cannot verify a payment for a cancelled invoice." });
+      return;
+    }
+    const normalizedUtr = payment.referenceUtr.trim().toUpperCase();
+    const otherVerified = db.payments.find(
+      (p) =>
+        p.id !== payment.id &&
+        p.status === "VERIFIED" &&
+        p.referenceUtr.trim().toUpperCase() === normalizedUtr
+    );
+    if (otherVerified) {
+      res.status(409).json({
+        error: "Another verified payment already uses this UTR / transaction reference.",
+      });
+      return;
+    }
+  }
+
   payment.status = parsed.data.decision;
   payment.verifiedByName = req.authUser!.name;
   payment.verifiedAt = new Date().toISOString();
   payment.adminRemarks = parsed.data.adminRemarks;
 
-  const invoice = db.invoices.find((i) => i.id === payment.invoiceId);
   if (invoice) {
     recalcInvoiceStatus(invoice, db.payments);
     invoice.updatedAt = new Date().toISOString();
@@ -5859,6 +6571,8 @@ app.get("/api/admin/backup", requireAdmin, (req: AuthedRequest, res: Response) =
   addAuditLog(db, req.authUser!.name, "EXPORT_BACKUP", "SYSTEM", "backup", "Exported sanitized JSON backup.");
   saveDb(db);
   res.setHeader("Content-Disposition", 'attachment; filename="shahbaz-tech-labs-backup.json"');
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Content-Type-Options", "nosniff");
   res.json(sanitized);
 });
 
@@ -5874,7 +6588,8 @@ app.post("/api/admin/backup/create", requireAdmin, (req: AuthedRequest, res: Res
     saveDb(db);
     res.status(201).json({ backup: info, backups: listServerBackups() });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Could not create server backup." });
+    console.error("Create backup error:", err instanceof Error ? err.message : String(err));
+    res.status(500).json({ error: "Could not create server backup." });
   }
 });
 
@@ -5941,10 +6656,16 @@ app.post("/api/admin/backup/restore", requireAdmin, (req: AuthedRequest, res: Re
     return;
   }
 
+  const prevSections = db.sections;
+  const filterObjects = <T,>(arr: unknown): T[] =>
+    Array.isArray(arr)
+      ? (arr.filter((item) => item && typeof item === "object" && !Array.isArray(item)) as T[])
+      : [];
+
   // Strictly preserve authentication credentials (password hashes & reset tokens) so Admin is never locked out.
-  if (Array.isArray(incoming.settings)) db.settings = incoming.settings as DatabaseSchema["settings"];
-  if (Array.isArray(incoming.sections)) db.sections = incoming.sections as DatabaseSchema["sections"];
-  if (Array.isArray(incoming.pages)) db.pages = incoming.pages as DatabaseSchema["pages"];
+  if (Array.isArray(incoming.settings)) db.settings = filterObjects<DatabaseSchema["settings"][number]>(incoming.settings);
+  if (Array.isArray(incoming.sections)) db.sections = filterObjects<DatabaseSchema["sections"][number]>(incoming.sections);
+  if (Array.isArray(incoming.pages)) db.pages = filterObjects<DatabaseSchema["pages"][number]>(incoming.pages);
   if (incoming.theme && typeof incoming.theme === "object" && !Array.isArray(incoming.theme)) {
     const tCheck = themeSchema.safeParse({ ...incoming.theme, mode: "live" });
     if (tCheck.success) {
@@ -5953,29 +6674,32 @@ app.post("/api/admin/backup/restore", requireAdmin, (req: AuthedRequest, res: Re
       db.theme = { ...tf, updatedAt: new Date().toISOString() };
     }
   }
-  if (Array.isArray(incoming.mediaAssets)) db.mediaAssets = incoming.mediaAssets as DatabaseSchema["mediaAssets"];
-  if (Array.isArray(incoming.navigation)) db.navigation = incoming.navigation as DatabaseSchema["navigation"];
+  if (Array.isArray(incoming.mediaAssets)) db.mediaAssets = filterObjects<DatabaseSchema["mediaAssets"][number]>(incoming.mediaAssets);
+  if (Array.isArray(incoming.navigation)) db.navigation = filterObjects<DatabaseSchema["navigation"][number]>(incoming.navigation);
   if (incoming.footer && typeof incoming.footer === "object" && !Array.isArray(incoming.footer)) {
     db.footer = { ...db.footer, ...(incoming.footer as Partial<DatabaseSchema["footer"]>) };
   }
-  if (Array.isArray(incoming.offers)) db.offers = incoming.offers as DatabaseSchema["offers"];
-  if (Array.isArray(incoming.coupons)) db.coupons = incoming.coupons as DatabaseSchema["coupons"];
-  if (Array.isArray(incoming.testimonials)) db.testimonials = incoming.testimonials as DatabaseSchema["testimonials"];
-  if (Array.isArray(incoming.blogPosts)) db.blogPosts = incoming.blogPosts as DatabaseSchema["blogPosts"];
-  if (Array.isArray(incoming.services)) db.services = incoming.services as DatabaseSchema["services"];
-  if (Array.isArray(incoming.pricingPlans)) db.pricingPlans = incoming.pricingPlans as DatabaseSchema["pricingPlans"];
-  if (Array.isArray(incoming.portfolio)) db.portfolio = incoming.portfolio as DatabaseSchema["portfolio"];
-  if (Array.isArray(incoming.enquiries)) db.enquiries = incoming.enquiries as DatabaseSchema["enquiries"];
-  if (Array.isArray(incoming.projects)) db.projects = incoming.projects as DatabaseSchema["projects"];
-  if (Array.isArray(incoming.invoices)) db.invoices = incoming.invoices as DatabaseSchema["invoices"];
-  if (Array.isArray(incoming.payments)) db.payments = incoming.payments as DatabaseSchema["payments"];
-  if (Array.isArray(incoming.chatbotKb)) db.chatbotKb = incoming.chatbotKb as DatabaseSchema["chatbotKb"];
-  if (Array.isArray(incoming.notifications)) db.notifications = incoming.notifications as DatabaseSchema["notifications"];
-  if (typeof incoming.invoiceSeq === "number" && incoming.invoiceSeq >= 1) {
+  if (Array.isArray(incoming.offers)) db.offers = filterObjects<DatabaseSchema["offers"][number]>(incoming.offers);
+  if (Array.isArray(incoming.coupons)) db.coupons = filterObjects<DatabaseSchema["coupons"][number]>(incoming.coupons);
+  if (Array.isArray(incoming.testimonials)) db.testimonials = filterObjects<DatabaseSchema["testimonials"][number]>(incoming.testimonials);
+  if (Array.isArray(incoming.blogPosts)) db.blogPosts = filterObjects<DatabaseSchema["blogPosts"][number]>(incoming.blogPosts);
+  if (Array.isArray(incoming.services)) db.services = filterObjects<DatabaseSchema["services"][number]>(incoming.services);
+  if (Array.isArray(incoming.pricingPlans)) db.pricingPlans = filterObjects<DatabaseSchema["pricingPlans"][number]>(incoming.pricingPlans);
+  if (Array.isArray(incoming.portfolio)) db.portfolio = filterObjects<DatabaseSchema["portfolio"][number]>(incoming.portfolio);
+  if (Array.isArray(incoming.enquiries)) db.enquiries = filterObjects<DatabaseSchema["enquiries"][number]>(incoming.enquiries);
+  if (Array.isArray(incoming.projects)) db.projects = filterObjects<DatabaseSchema["projects"][number]>(incoming.projects);
+  if (Array.isArray(incoming.invoices)) db.invoices = filterObjects<DatabaseSchema["invoices"][number]>(incoming.invoices);
+  if (Array.isArray(incoming.payments)) db.payments = filterObjects<DatabaseSchema["payments"][number]>(incoming.payments);
+  if (Array.isArray(incoming.chatbotKb)) db.chatbotKb = filterObjects<DatabaseSchema["chatbotKb"][number]>(incoming.chatbotKb);
+  if (Array.isArray(incoming.notifications)) db.notifications = filterObjects<DatabaseSchema["notifications"][number]>(incoming.notifications);
+  if (typeof incoming.invoiceSeq === "number" && Number.isFinite(incoming.invoiceSeq) && incoming.invoiceSeq >= 1) {
     db.invoiceSeq = Math.floor(incoming.invoiceSeq);
   }
   if (!Array.isArray(db.pages) || db.pages.length === 0) {
     db.pages = createInitialPages();
+  }
+  if (!Array.isArray(db.sections) || db.sections.length === 0) {
+    db.sections = prevSections;
   }
   db.cmsDraft = null;
   db.cmsPublishedAt = new Date().toISOString();
@@ -6144,11 +6868,55 @@ async function startServer() {
     if (fs.existsSync(distDir)) {
       const distAssetsDir = path.join(distDir, "assets");
       if (fs.existsSync(distAssetsDir)) {
-        app.use("/assets", express.static(distAssetsDir));
+        app.use(
+          "/assets",
+          express.static(distAssetsDir, {
+            setHeaders: (res, filePath) => {
+              if (/-[A-Za-z0-9_-]{8}\.(js|css|mjs|woff2?|png|jpe?g|webp|svg)$/i.test(filePath)) {
+                res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+              } else {
+                res.setHeader("Cache-Control", "public, max-age=604800");
+              }
+            },
+          })
+        );
       }
-      app.use(express.static(distDir));
-      app.get("*", (_req: Request, res: Response) => {
-        res.sendFile(path.join(distDir, "index.html"));
+      app.use(
+        express.static(distDir, {
+          index: false,
+          setHeaders: (res, filePath) => {
+            if (filePath.endsWith(".html")) {
+              res.setHeader("Cache-Control", "no-cache");
+            } else {
+              res.setHeader("Cache-Control", "public, max-age=604800");
+            }
+          },
+        })
+      );
+      const indexHtmlPath = path.join(distDir, "index.html");
+      const indexTemplate = fs.existsSync(indexHtmlPath)
+        ? fs.readFileSync(indexHtmlPath, "utf8")
+        : "";
+      app.get("*", (req: Request, res: Response) => {
+        const seo = resolveRouteSeo(req.path);
+        const lowerPath = req.path.replace(/\/+$/, "").toLowerCase();
+        if (
+          lowerPath === "/admin" ||
+          lowerPath.startsWith("/admin/") ||
+          lowerPath === "/portal" ||
+          lowerPath.startsWith("/portal/") ||
+          lowerPath === "/client" ||
+          lowerPath.startsWith("/client/")
+        ) {
+          res.setHeader("X-Robots-Tag", "noindex, nofollow");
+        }
+        res.setHeader("Cache-Control", "no-cache");
+        if (indexTemplate) {
+          res.setHeader("Content-Type", "text/html; charset=utf-8");
+          res.send(injectSeoIntoHtml(indexTemplate, seo));
+          return;
+        }
+        res.sendFile(indexHtmlPath);
       });
     }
   }
@@ -6163,6 +6931,6 @@ async function startServer() {
 }
 
 startServer().catch((err) => {
-  console.error("Failed to start server:", err);
+  console.error("Failed to start server:", err instanceof Error ? err.message : String(err));
   process.exit(1);
 });

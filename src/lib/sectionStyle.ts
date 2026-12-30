@@ -71,13 +71,33 @@ export type CtaTarget =
   | { kind: "external"; href: string }
   | { kind: "none"; href: string };
 
+const ALLOWED_EXTERNAL_PROTOCOLS = new Set(["http:", "https:", "mailto:", "tel:", "upi:"]);
+
+export function sanitizeExternalHref(rawUrl: string): string | null {
+  const trimmed = (rawUrl || "").trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (ALLOWED_EXTERNAL_PROTOCOLS.has(parsed.protocol)) {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function resolveCtaTarget(ctaUrl?: string, fallbackRoute: AppRoute = "contact"): CtaTarget {
   const raw = (ctaUrl || "").trim();
   if (!raw) {
     return { kind: "route", route: fallbackRoute };
   }
-  if (/^https?:\/\//i.test(raw) || raw.startsWith("mailto:") || raw.startsWith("tel:") || raw.startsWith("upi:")) {
-    return { kind: "external", href: raw };
+  const safeExternal = sanitizeExternalHref(raw);
+  if (safeExternal) {
+    return { kind: "external", href: safeExternal };
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(raw) && !raw.startsWith("page:") && !raw.startsWith("blog:")) {
+    return { kind: "route", route: fallbackRoute };
   }
   if (raw.startsWith("page:")) {
     return { kind: "custom-page", slug: raw.replace(/^page:/, "").trim() };
@@ -108,8 +128,9 @@ export function triggerCtaNavigation(
   } else if (target.kind === "blog-post") {
     handlers.onOpenBlogPost?.(target.slug);
   } else if (target.kind === "external" || target.kind === "none") {
-    if (typeof window !== "undefined") {
-      window.open(target.href, "_blank", "noopener,noreferrer");
+    const safeUrl = sanitizeExternalHref(target.href);
+    if (safeUrl && typeof window !== "undefined") {
+      window.open(safeUrl, "_blank", "noopener,noreferrer");
     }
   }
 }

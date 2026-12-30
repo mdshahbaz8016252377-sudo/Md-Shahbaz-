@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import type {
   BlogPostRecord,
   CmsPage,
@@ -18,25 +18,36 @@ import type {
 import { Navbar, type AppRoute } from "./components/Navbar";
 import { Footer } from "./components/Footer";
 import { PromoOfferBanner } from "./components/PromoOfferBanner";
-import { ChatWidget } from "./components/ChatWidget";
 import { FloatingWhatsAppButton } from "./components/FloatingWhatsAppButton";
 import { HomePage } from "./pages/HomePage";
-import { ServicesPage } from "./pages/ServicesPage";
-import { PortfolioPage } from "./pages/PortfolioPage";
-import { ProjectDetailPage } from "./pages/ProjectDetailPage";
-import { PricingPage } from "./pages/PricingPage";
-import { AboutPage } from "./pages/AboutPage";
-import { ContactPage } from "./pages/ContactPage";
-import { BlogPage } from "./pages/BlogPage";
-import { PortalAuthPage } from "./pages/PortalAuthPage";
-import { ClientDashboardPage } from "./pages/ClientDashboardPage";
-import { AdminDashboardPage } from "./pages/AdminDashboardPage";
-import { AdminLoginPage } from "./pages/AdminLoginPage";
-import { UpiPaymentPage } from "./pages/UpiPaymentPage";
-import { CustomPageView } from "./pages/CustomPageView";
 import { AccessDeniedView } from "./components/AccessDeniedView";
 import { DEFAULT_BRAND_LOGO, safeAssetOrHttpUrl } from "./lib/format";
 import { applySeoMetadata, applyThemeToDocument } from "./lib/theme";
+
+const ServicesPage = lazy(() => import("./pages/ServicesPage").then((m) => ({ default: m.ServicesPage })));
+const PortfolioPage = lazy(() => import("./pages/PortfolioPage").then((m) => ({ default: m.PortfolioPage })));
+const ProjectDetailPage = lazy(() => import("./pages/ProjectDetailPage").then((m) => ({ default: m.ProjectDetailPage })));
+const PricingPage = lazy(() => import("./pages/PricingPage").then((m) => ({ default: m.PricingPage })));
+const AboutPage = lazy(() => import("./pages/AboutPage").then((m) => ({ default: m.AboutPage })));
+const ContactPage = lazy(() => import("./pages/ContactPage").then((m) => ({ default: m.ContactPage })));
+const BlogPage = lazy(() => import("./pages/BlogPage").then((m) => ({ default: m.BlogPage })));
+const PortalAuthPage = lazy(() => import("./pages/PortalAuthPage").then((m) => ({ default: m.PortalAuthPage })));
+const ClientDashboardPage = lazy(() => import("./pages/ClientDashboardPage").then((m) => ({ default: m.ClientDashboardPage })));
+const AdminDashboardPage = lazy(() => import("./pages/AdminDashboardPage").then((m) => ({ default: m.AdminDashboardPage })));
+const AdminLoginPage = lazy(() => import("./pages/AdminLoginPage").then((m) => ({ default: m.AdminLoginPage })));
+const UpiPaymentPage = lazy(() => import("./pages/UpiPaymentPage").then((m) => ({ default: m.UpiPaymentPage })));
+const CustomPageView = lazy(() => import("./pages/CustomPageView").then((m) => ({ default: m.CustomPageView })));
+const LegalPage = lazy(() => import("./pages/LegalPage").then((m) => ({ default: m.LegalPage })));
+const ChatWidget = lazy(() => import("./components/ChatWidget").then((m) => ({ default: m.ChatWidget })));
+
+function RouteLoadingFallback() {
+  return (
+    <div className="flex min-h-[50vh] items-center justify-center bg-[#05050A] px-4 py-20 text-xs text-[#98A0B8]">
+      <div className="h-5 w-5 animate-spin rounded-full border-2 border-[#00D4FF]/30 border-t-[#00D4FF]" aria-hidden="true" />
+      <span className="ml-3">Loading page...</span>
+    </div>
+  );
+}
 
 function parseLocation(): {
   route: AppRoute;
@@ -78,6 +89,15 @@ function parseLocation(): {
     if (p === "/pricing") return { route: "pricing", customSlug: "", blogSlug: "", projectSlug: "", scrollToCompleted: false };
     if (p === "/about") return { route: "about", customSlug: "", blogSlug: "", projectSlug: "", scrollToCompleted: false };
     if (p === "/contact") return { route: "contact", customSlug: "", blogSlug: "", projectSlug: "", scrollToCompleted: false };
+    if (p === "/privacy-policy" || p === "/privacy") {
+      return { route: "privacy-policy", customSlug: "", blogSlug: "", projectSlug: "", scrollToCompleted: false };
+    }
+    if (p === "/terms" || p === "/terms-and-conditions") {
+      return { route: "terms", customSlug: "", blogSlug: "", projectSlug: "", scrollToCompleted: false };
+    }
+    if (p === "/refund-policy" || p === "/refund" || p === "/cancellation-policy") {
+      return { route: "refund-policy", customSlug: "", blogSlug: "", projectSlug: "", scrollToCompleted: false };
+    }
   } catch {
     // ignore
   }
@@ -223,11 +243,141 @@ export default function App() {
   }, [activeTheme]);
 
   useEffect(() => {
+    const origin = window.location.origin;
+    const defaultLogo = `${origin}/assets/aistudio/IMG_20261223_213523_c17af352.jpg`;
+    const orgNode: Record<string, unknown> = {
+      "@type": "Organization",
+      "@id": `${origin}/#organization`,
+      name: "SHAHBAZ TECH LABS",
+      slogan: "Innovating Ideas. Building the Future.",
+      url: `${origin}/`,
+      logo: defaultLogo,
+      email: "Mdshahbaz8016252377@gmail.com",
+      telephone: "+91 8016252377",
+      founder: {
+        "@type": "Person",
+        name: "MD SHAHBAZ",
+        jobTitle: "Founder & CEO",
+        sameAs: ["https://www.linkedin.com/in/mohammad-shahbaz-847184236/"],
+      },
+      address: {
+        "@type": "PostalAddress",
+        streetAddress: "Alam Nagar, Sahi Road, Burnpur",
+        addressLocality: "Asansol",
+        addressRegion: "West Bengal",
+        postalCode: "713325",
+        addressCountry: "IN",
+      },
+      sameAs: [
+        "https://www.instagram.com/shahbazcontentstudio?evlk=MWZsejE4ZDQ0aDUybg==",
+        "https://www.linkedin.com/in/mohammad-shahbaz-847184236/",
+      ],
+    };
+
+    // Keep admin, client portal, and login routes strictly out of search indexing
+    if (route === "admin") {
+      applySeoMetadata(
+        {
+          metaTitleEn: "Admin Console | SHAHBAZ TECH LABS",
+          metaTitleHi: "एडमिन पैनल | शहबाज़ टेक लैब्स",
+          metaDescriptionEn: "Private administration console for SHAHBAZ TECH LABS.",
+          metaDescriptionHi: "शहबाज़ टेक लैब्स का निजी एडमिन पैनल।",
+          keywords: "",
+          ogImageUrl: "/assets/aistudio/IMG_20261223_213523_c17af352.jpg",
+          canonicalUrl: "",
+          noIndex: true,
+        },
+        lang,
+        "Admin Console | SHAHBAZ TECH LABS",
+        { jsonLd: null }
+      );
+      return;
+    }
+
+    if (route === "portal") {
+      applySeoMetadata(
+        {
+          metaTitleEn: "Client Portal & Login | SHAHBAZ TECH LABS",
+          metaTitleHi: "क्लाइंट पोर्टल और लॉगिन | शहबाज़ टेक लैब्स",
+          metaDescriptionEn: "Private client dashboard and login portal for SHAHBAZ TECH LABS.",
+          metaDescriptionHi: "शहबाज़ टेक लैब्स का निजी क्लाइंट पोर्टल।",
+          keywords: "",
+          ogImageUrl: "/assets/aistudio/IMG_20261223_213523_c17af352.jpg",
+          canonicalUrl: "",
+          noIndex: true,
+        },
+        lang,
+        "Client Portal & Login | SHAHBAZ TECH LABS",
+        { jsonLd: null }
+      );
+      return;
+    }
+
+    if (route === "privacy-policy" || route === "terms" || route === "refund-policy") {
+      const legalMeta = {
+        "privacy-policy": {
+          titleEn: "Privacy Policy | SHAHBAZ TECH LABS",
+          titleHi: "गोपनीयता नीति | शहबाज़ टेक लैब्स",
+          descEn: "How SHAHBAZ TECH LABS handles contact enquiries, client portal records, local language settings, and manual payment proofs.",
+          descHi: "शहबाज़ टेक लैब्स संपर्क पूछताछ, क्लाइंट पोर्टल और भुगतान प्रमाण की जानकारी कैसे संभालता है।",
+          name: "Privacy Policy",
+        },
+        terms: {
+          titleEn: "Terms & Conditions | SHAHBAZ TECH LABS",
+          titleHi: "नियम एवं शर्तें | शहबाज़ टेक लैब्स",
+          descEn: "Terms for using the SHAHBAZ TECH LABS website, interactive concept demos, project estimates, and client portal.",
+          descHi: "शहबाज़ टेक लैब्स वेबसाइट, कॉन्सेप्ट डेमो और क्लाइंट पोर्टल के उपयोग की शर्तें।",
+          name: "Terms & Conditions",
+        },
+        "refund-policy": {
+          titleEn: "Refund, Cancellation & Payment Policy | SHAHBAZ TECH LABS",
+          titleHi: "रिफंड, रद्दीकरण और भुगतान नीति | शहबाज़ टेक लैब्स",
+          descEn: "Details on manual INR UPI/bank transfer verification, third-party costs, and cancellation/refund requests at SHAHBAZ TECH LABS.",
+          descHi: "मैन्युअल INR UPI/बैंक भुगतान सत्यापन और रद्दीकरण/रिफंड अनुरोध की जानकारी।",
+          name: "Refund & Payment Policy",
+        },
+      }[route];
+      const canonicalPath = `/${route}`;
+      applySeoMetadata(
+        {
+          metaTitleEn: legalMeta.titleEn,
+          metaTitleHi: legalMeta.titleHi,
+          metaDescriptionEn: legalMeta.descEn,
+          metaDescriptionHi: legalMeta.descHi,
+          keywords: "SHAHBAZ TECH LABS, policy, India web development",
+          ogImageUrl: "/assets/aistudio/IMG_20261223_213523_c17af352.jpg",
+          canonicalUrl: `${origin}${canonicalPath}`,
+          noIndex: false,
+        },
+        lang,
+        legalMeta.titleEn,
+        {
+          canonicalFallbackPath: canonicalPath,
+          jsonLd: {
+            "@context": "https://schema.org",
+            "@graph": [
+              orgNode,
+              {
+                "@type": "BreadcrumbList",
+                itemListElement: [
+                  { "@type": "ListItem", position: 1, name: "Home", item: `${origin}/` },
+                  { "@type": "ListItem", position: 2, name: legalMeta.name, item: `${origin}${canonicalPath}` },
+                ],
+              },
+            ],
+          },
+        }
+      );
+      return;
+    }
+
     if (route === "blog" && blogSlug) {
       const post = activeBlogPosts.find(
         (p) => p.slug === blogSlug && p.status === "PUBLISHED"
       );
       if (post) {
+        const canonicalPath = `/blog/${encodeURIComponent(post.slug)}`;
+        const canonicalUrl = `${origin}${canonicalPath}`;
         applySeoMetadata(
           {
             metaTitleEn: `${post.titleEn} | SHAHBAZ TECH LABS`,
@@ -236,14 +386,36 @@ export default function App() {
             metaDescriptionHi: post.excerptHi || post.excerptEn,
             ogImageUrl: post.coverImageUrl || "/assets/aistudio/IMG_20261223_213523_c17af352.jpg",
             keywords: post.category,
-            canonicalUrl: "",
+            canonicalUrl,
             noIndex: false,
           },
-          lang
+          lang,
+          undefined,
+          {
+            ogType: "article",
+            canonicalFallbackPath: canonicalPath,
+            jsonLd: {
+              "@context": "https://schema.org",
+              "@graph": [
+                orgNode,
+                {
+                  "@type": "BlogPosting",
+                  headline: post.titleEn,
+                  description: post.excerptEn,
+                  url: canonicalUrl,
+                  datePublished: post.publishedAt,
+                  dateModified: post.updatedAt || post.publishedAt,
+                  author: { "@type": "Person", name: post.authorName || "MD SHAHBAZ" },
+                  publisher: { "@id": `${origin}/#organization` },
+                },
+              ],
+            },
+          }
         );
         return;
       }
     }
+
     if (route === "project" && projectSlug && data?.portfolio) {
       const proj = data.portfolio.find(
         (p) =>
@@ -252,6 +424,8 @@ export default function App() {
           (!p.projectStatus || p.projectStatus === "PUBLISHED")
       );
       if (proj) {
+        const canonicalPath = `/project/${encodeURIComponent(proj.slug)}`;
+        const canonicalUrl = `${origin}${canonicalPath}`;
         applySeoMetadata(
           {
             metaTitleEn: `${proj.titleEn} | SHAHBAZ TECH LABS`,
@@ -260,17 +434,82 @@ export default function App() {
             metaDescriptionHi: (proj.summaryHi || proj.summaryEn).slice(0, 160),
             ogImageUrl: proj.thumbnailUrl || "/assets/aistudio/IMG_20261223_213523_c17af352.jpg",
             keywords: [proj.projectCategory || proj.category, ...proj.techStack].join(", "),
-            canonicalUrl: "",
+            canonicalUrl,
             noIndex: false,
           },
-          lang
+          lang,
+          undefined,
+          {
+            canonicalFallbackPath: canonicalPath,
+            jsonLd: {
+              "@context": "https://schema.org",
+              "@graph": [
+                orgNode,
+                {
+                  "@type": "CreativeWork",
+                  name: proj.titleEn,
+                  description: proj.summaryEn,
+                  url: canonicalUrl,
+                  creator: { "@id": `${origin}/#organization` },
+                  keywords: proj.techStack.join(", "),
+                },
+              ],
+            },
+          }
         );
         return;
       }
     }
+
     const seoKey = route === "custom" ? customSlug : route === "project" ? "portfolio" : route;
     const seo = activeSeoByPage[seoKey];
-    applySeoMetadata(seo, lang);
+    const canonicalFallbackPath =
+      route === "home"
+        ? "/"
+        : route === "custom" && customSlug
+          ? `/page/${encodeURIComponent(customSlug)}`
+          : route === "payment"
+            ? "/payment"
+            : route === "project"
+              ? "/portfolio"
+              : `/${route}`;
+
+    const jsonLd: Record<string, unknown> =
+      route === "home"
+        ? {
+            "@context": "https://schema.org",
+            "@graph": [
+              orgNode,
+              {
+                "@type": "WebSite",
+                "@id": `${origin}/#website`,
+                name: "SHAHBAZ TECH LABS",
+                url: `${origin}/`,
+                inLanguage: ["en-IN", "hi-IN"],
+                publisher: { "@id": `${origin}/#organization` },
+              },
+            ],
+          }
+        : {
+            "@context": "https://schema.org",
+            "@graph": [
+              orgNode,
+              {
+                "@type": "BreadcrumbList",
+                itemListElement: [
+                  { "@type": "ListItem", position: 1, name: "Home", item: `${origin}/` },
+                  {
+                    "@type": "ListItem",
+                    position: 2,
+                    name: seo?.metaTitleEn?.split("|")[0]?.trim() || route,
+                    item: `${origin}${canonicalFallbackPath}`,
+                  },
+                ],
+              },
+            ],
+          };
+
+    applySeoMetadata(seo, lang, undefined, { canonicalFallbackPath, jsonLd });
   }, [route, customSlug, blogSlug, projectSlug, lang, activeSeoByPage, activeBlogPosts, data?.portfolio]);
 
   useEffect(() => {
@@ -596,6 +835,7 @@ export default function App() {
           />
         )}
 
+        <Suspense fallback={<RouteLoadingFallback />}>
         {route === "custom" && (
           <CustomPageView
             lang={lang}
@@ -796,6 +1036,16 @@ export default function App() {
             onMessage={showToast}
           />
         )}
+
+        {(route === "privacy-policy" || route === "terms" || route === "refund-policy") && (
+          <LegalPage
+            kind={route}
+            lang={lang}
+            settings={data.settings}
+            onNavigate={navigate}
+          />
+        )}
+        </Suspense>
       </main>
 
       <Footer
@@ -811,18 +1061,20 @@ export default function App() {
 
       <FloatingWhatsAppButton settings={data.settings} lang={lang} />
 
-      <ChatWidget
-        lang={lang}
-        kb={data.chatbotKb}
-        aiConfigured={data.authStatus.aiConfigured}
-        onGoContact={() => navigate("contact")}
-      />
+      <Suspense fallback={null}>
+        <ChatWidget
+          lang={lang}
+          kb={data.chatbotKb}
+          aiConfigured={data.authStatus.aiConfigured}
+          onGoContact={() => navigate("contact")}
+        />
+      </Suspense>
 
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className={`fixed bottom-6 right-6 z-50 flex max-w-sm items-center gap-3 rounded-xl border p-4 shadow-2xl backdrop-blur-md text-xs font-medium transition-all ${
+          className={`fixed bottom-4 left-4 right-4 z-50 flex items-center gap-3 rounded-xl border p-4 shadow-2xl backdrop-blur-md text-xs font-medium transition-all sm:bottom-6 sm:left-auto sm:right-6 sm:max-w-sm ${
             toast.isError
               ? "border-rose-500/50 bg-rose-950/95 text-rose-200"
               : "border-[#00D4FF]/50 bg-[#0C0E18]/95 text-[#F4F6FB]"
@@ -831,6 +1083,7 @@ export default function App() {
           <div className="flex-1">{toast.msg}</div>
           <button
             type="button"
+            aria-label="Dismiss notification"
             onClick={() => setToast(null)}
             className="cursor-pointer text-white/60 hover:text-white"
           >

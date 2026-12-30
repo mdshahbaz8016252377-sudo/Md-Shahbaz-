@@ -55,11 +55,11 @@ export function ClientEnquiryModal({
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm sm:p-4"
     >
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-lg rounded-2xl border border-white/15 bg-[#0C0E18] p-6 space-y-4"
+        className="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-2xl border border-white/15 bg-[#0C0E18] p-4 space-y-4 sm:p-6"
       >
         <div className="flex items-center justify-between border-b border-white/10 pb-3">
           <h3 className="font-display text-base font-semibold text-[#F4F6FB]">

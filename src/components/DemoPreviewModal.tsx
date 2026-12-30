@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   ChevronLeft,
@@ -15,11 +15,18 @@ import {
 } from "lucide-react";
 import type { Language, PortfolioItem } from "../types";
 import { pick, safeHref } from "../lib/format";
-import { WebsiteDemoRunner } from "../demos/WebsiteDemoRunner";
-import { GameDemoRunner } from "../demos/GameDemos";
-import { AppDemoRunner } from "../demos/AppDemos";
 import { DemoCredit } from "../demos/DemoCredit";
 import { ErrorBoundary } from "./ErrorBoundary";
+
+const WebsiteDemoRunner = lazy(() =>
+  import("../demos/WebsiteDemoRunner").then((m) => ({ default: m.WebsiteDemoRunner }))
+);
+const GameDemoRunner = lazy(() =>
+  import("../demos/GameDemos").then((m) => ({ default: m.GameDemoRunner }))
+);
+const AppDemoRunner = lazy(() =>
+  import("../demos/AppDemos").then((m) => ({ default: m.AppDemoRunner }))
+);
 
 type ViewportMode = "desktop" | "tablet" | "mobile";
 
@@ -146,9 +153,9 @@ export function DemoPreviewModal({
         }`}
       >
         {/* Top Preview Toolbar */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#080A12] px-3 py-2.5 sm:px-4 sm:py-3">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#080A12] px-2.5 py-2 sm:px-4 sm:py-3">
           {/* Left: Prev / Title / Next */}
-          <div className="min-w-0 flex items-center gap-2 sm:gap-3 flex-1">
+          <div className="min-w-[180px] flex items-center gap-2 sm:gap-3 flex-1">
             {canNavigate && (
               <div className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/10 bg-[#05050A] p-0.5">
                 <button
@@ -237,7 +244,7 @@ export function DemoPreviewModal({
           </div>
 
           {/* Right: Info, Reset, Fullscreen, CTA, Close */}
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => setShowInfo((v) => !v)}
@@ -371,13 +378,23 @@ export function DemoPreviewModal({
                 )}
                 onReset={() => setResetTick((t) => t + 1)}
               >
-                {item.demoType === "WEBSITE" && item.demoKey ? (
-                  <WebsiteDemoRunner demoKey={item.demoKey} />
-                ) : item.demoType === "GAME" && item.demoKey ? (
-                  <GameDemoRunner demoKey={item.demoKey} />
-                ) : item.demoType === "APP" && item.demoKey ? (
-                  <AppDemoRunner demoKey={item.demoKey} />
-                ) : (
+                <Suspense
+                  fallback={
+                    <div className="flex min-h-[420px] items-center justify-center bg-[#0C0E18] p-8 text-xs text-[#98A0B8]">
+                      <div className="h-5 w-5 animate-spin rounded-full border-2 border-[#00D4FF]/30 border-t-[#00D4FF]" aria-hidden="true" />
+                      <span className="ml-3">
+                        {pick(lang, "Loading interactive demo...", "इंटरएक्टिव डेमो लोड हो रहा है...")}
+                      </span>
+                    </div>
+                  }
+                >
+                  {item.demoType === "WEBSITE" && item.demoKey ? (
+                    <WebsiteDemoRunner demoKey={item.demoKey} />
+                  ) : item.demoType === "GAME" && item.demoKey ? (
+                    <GameDemoRunner demoKey={item.demoKey} />
+                  ) : item.demoType === "APP" && item.demoKey ? (
+                    <AppDemoRunner demoKey={item.demoKey} />
+                  ) : (
                   <div className="flex min-h-[420px] flex-col items-center justify-center bg-[#0C0E18] p-8 text-center space-y-4">
                     <p className="font-display text-xl font-bold text-[#F4F6FB]">
                       {pick(lang, item.titleEn, item.titleHi)}
@@ -398,6 +415,7 @@ export function DemoPreviewModal({
                     )}
                   </div>
                 )}
+                </Suspense>
               </ErrorBoundary>
             </div>
           </div>

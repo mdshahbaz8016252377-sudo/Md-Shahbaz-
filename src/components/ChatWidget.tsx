@@ -123,13 +123,13 @@ export function ChatWidget({
           </span>
         </button>
       ) : (
-        <div className="flex h-[min(520px,80vh)] w-[min(360px,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#0C0E18]">
-          <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
-            <div>
-              <p className="font-display text-sm font-semibold text-[#F4F6FB]">
+        <div className="flex h-[min(520px,80dvh)] w-[min(360px,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#0C0E18]">
+          <div className="flex items-center justify-between gap-2 border-b border-white/10 px-4 py-3">
+            <div className="min-w-0">
+              <p className="font-display truncate text-sm font-semibold text-[#F4F6FB]">
                 {pick(lang, "SHAHBAZ TECH LABS Assistant", "शहबाज़ टेक लैब्स सहायक")}
               </p>
-              <p className="text-[11px] text-[#98A0B8]">
+              <p className="truncate text-[11px] text-[#98A0B8]">
                 {aiConfigured
                   ? pick(lang, "Gemini AI · EN/HI", "Gemini AI · EN/HI")
                   : pick(lang, "FAQ Knowledge Base", "FAQ नॉलेज बेस")}
@@ -139,7 +139,7 @@ export function ChatWidget({
               type="button"
               onClick={() => setOpen(false)}
               aria-label="Close assistant"
-              className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-[#98A0B8] hover:bg-white/5 hover:text-[#F4F6FB]"
+              className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#98A0B8] hover:bg-white/5 hover:text-[#F4F6FB]"
             >
               <X className="h-4 w-4" />
             </button>
@@ -151,10 +151,10 @@ export function ChatWidget({
                 key={m.id}
                 className={
                   m.sender === "user"
-                    ? "ml-8 rounded-xl bg-[#00D4FF]/15 px-3.5 py-2.5 text-[#F4F6FB]"
+                    ? "ml-6 break-words rounded-xl bg-[#00D4FF]/15 px-3.5 py-2.5 text-[#F4F6FB] sm:ml-8"
                     : m.sender === "notice"
-                      ? "mr-4 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200"
-                      : "mr-6 rounded-xl bg-white/5 px-3.5 py-2.5 text-[#F4F6FB]/90"
+                      ? "mr-2 break-words rounded-xl border border-amber-400/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200 sm:mr-4"
+                      : "mr-4 break-words rounded-xl bg-white/5 px-3.5 py-2.5 text-[#F4F6FB]/90 sm:mr-6"
                 }
               >
                 {m.text}

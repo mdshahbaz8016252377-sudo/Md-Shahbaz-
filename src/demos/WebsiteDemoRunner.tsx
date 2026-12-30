@@ -304,14 +304,14 @@ export function WebsiteDemoRunner({ demoKey }: WebsiteDemoRunnerProps) {
         className={`sticky top-0 z-20 border-b backdrop-blur-md ${t.border}`}
         style={{ backgroundColor: t.headerBg }}
       >
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3 @md:px-6">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-3 @md:px-6">
           <button
             type="button"
             onClick={() => setActiveTab(0)}
-            className="flex cursor-pointer items-center gap-2.5 text-left"
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
           >
             <span
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-sm font-extrabold shadow-sm"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-sm font-extrabold shadow-sm"
               style={{ backgroundColor: cfg.accent, color: t.ctaText }}
             >
               {cfg.brandName.slice(0, 1)}
@@ -347,7 +347,7 @@ export function WebsiteDemoRunner({ demoKey }: WebsiteDemoRunnerProps) {
           </nav>
 
           {/* Mobile menu toggle - visible on container < 672px */}
-          <div className="flex items-center gap-2 @2xl:hidden">
+          <div className="flex shrink-0 items-center gap-2 @2xl:hidden">
             {cfg.toolType === "cart" && (
               <button
                 type="button"
@@ -1140,9 +1140,9 @@ export function WebsiteDemoRunner({ demoKey }: WebsiteDemoRunnerProps) {
 
       {/* Item detail modal inside demo */}
       {selectedItem && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4" onClick={() => setSelectedItem(null)}>
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-3 sm:p-4" onClick={() => setSelectedItem(null)}>
           <div
-            className={`w-full max-w-md rounded-2xl border p-6 space-y-4 shadow-2xl ${t.border}`}
+            className={`max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border p-4 space-y-4 shadow-2xl sm:p-6 ${t.border}`}
             style={{ backgroundColor: cfg.cardBg }}
             onClick={(e) => e.stopPropagation()}
           >

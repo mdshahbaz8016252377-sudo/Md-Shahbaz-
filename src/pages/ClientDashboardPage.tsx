@@ -78,6 +78,7 @@ export function ClientDashboardPage({
   const [payMethod, setPayMethod] = useState<PaymentMethod>("UPI");
   const [payUtr, setPayUtr] = useState("");
   const [payNote, setPayNote] = useState("");
+  const [submittingPay, setSubmittingPay] = useState(false);
 
   // Profile form
   const [pName, setPName] = useState(user.name);
@@ -143,36 +144,50 @@ export function ClientDashboardPage({
 
   async function submitPayment(e: FormEvent) {
     e.preventDefault();
+    if (submittingPay) return;
+    setSubmittingPay(true);
     setError("");
     setFeedback("");
-    const res = await fetch("/api/client/payments", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        invoiceId: payInvoiceId,
-        amountInr: Number(payAmount),
-        method: payMethod,
-        referenceUtr: payUtr,
-        proofNote: payNote,
-      }),
-    });
-    const data = await res.json();
-    if (res.ok) {
-      setPayUtr("");
-      setPayNote("");
-      setFeedback(
+    try {
+      const res = await fetch("/api/client/payments", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          invoiceId: payInvoiceId,
+          amountInr: Number(payAmount),
+          method: payMethod,
+          referenceUtr: payUtr,
+          proofNote: payNote,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setPayUtr("");
+        setPayNote("");
+        setFeedback(
+          pick(
+            lang,
+            "Payment proof submitted for Admin verification.",
+            "भुगतान प्रमाण एडमिन सत्यापन के लिए जमा किया गया।"
+          )
+        );
+        void loadData();
+      } else {
+        setError(data.error || "Could not submit payment proof.");
+      }
+    } catch {
+      setError(
         pick(
           lang,
-          "Payment proof submitted for Admin verification.",
-          "भुगतान प्रमाण एडमिन सत्यापन के लिए जमा किया गया।"
+          "Network error while submitting payment proof. Please try again.",
+          "भुगतान प्रमाण भेजते समय नेटवर्क त्रुटि। कृपया पुनः प्रयास करें।"
         )
       );
-      void loadData();
-    } else {
-      setError(data.error || "Could not submit payment proof.");
+    } finally {
+      setSubmittingPay(false);
     }
   }
 
@@ -284,7 +299,7 @@ export function ClientDashboardPage({
             </p>
             <p className="text-xs text-[#98A0B8] truncate">{user.email}</p>
 
-            <nav className="mt-5 flex flex-row flex-wrap gap-1 lg:flex-col">
+            <nav className="mt-5 flex flex-row flex-nowrap gap-1 overflow-x-auto pb-1.5 lg:flex-col lg:overflow-visible lg:pb-0">
               {navItems.map((item) => (
                 <button
                   key={item.id}
@@ -294,7 +309,7 @@ export function ClientDashboardPage({
                     setFeedback("");
                     setError("");
                   }}
-                  className={`cursor-pointer whitespace-nowrap rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors ${
+                  className={`shrink-0 cursor-pointer whitespace-nowrap rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors ${
                     tab === item.id
                       ? "bg-[#00D4FF]/15 text-[#00D4FF]"
                       : "text-[#98A0B8] hover:bg-white/5 hover:text-[#F4F6FB]"
@@ -714,10 +729,12 @@ export function ClientDashboardPage({
 
                     <button
                       type="submit"
-                      disabled={payableInvoices.length === 0}
+                      disabled={payableInvoices.length === 0 || submittingPay}
                       className="min-h-[42px] cursor-pointer rounded-lg bg-[#00D4FF] px-5 text-xs font-semibold text-[#05050A] disabled:opacity-40"
                     >
-                      {pick(lang, "Submit for Verification", "सत्यापन के लिए भेजें")}
+                      {submittingPay
+                        ? pick(lang, "Submitting...", "भेजा जा रहा है...")
+                        : pick(lang, "Submit for Verification", "सत्यापन के लिए भेजें")}
                     </button>
                   </form>
 

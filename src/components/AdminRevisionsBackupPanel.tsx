@@ -368,7 +368,7 @@ export function AdminRevisionsBackupPanel({
             value={snapshotLabel}
             onChange={(e) => setSnapshotLabel(e.target.value)}
             placeholder="Name a manual restore point (e.g. Before festival banner)..."
-            className="min-w-[240px] flex-1 rounded-lg border border-white/15 bg-[#05050A] px-3 py-2 text-xs text-[#F4F6FB]"
+            className="min-w-0 w-full flex-1 rounded-lg border border-white/15 bg-[#05050A] px-3 py-2 text-xs text-[#F4F6FB] sm:w-auto sm:min-w-[240px]"
           />
           <button
             type="button"

@@ -3676,7 +3676,7 @@ export function AdminCmsPanel({
                     placeholder="Auto-filled preview image URL, uploaded path, or leave blank"
                     value={pfThumbnailUrl}
                     onChange={(e) => setPfThumbnailUrl(e.target.value)}
-                    className="min-w-[220px] flex-1 rounded-lg border border-white/15 bg-[#0C0E18] px-3 py-2 text-xs text-[#F4F6FB]"
+                    className="min-w-0 w-full flex-1 rounded-lg border border-white/15 bg-[#0C0E18] px-3 py-2 text-xs text-[#F4F6FB] sm:w-auto sm:min-w-[220px]"
                   />
                   {safeAssetOrHttpUrl(pfThumbnailUrl) && (
                     <img
@@ -4033,7 +4033,7 @@ export function AdminCmsPanel({
                 placeholder="Thumbnail URL (https://... or /uploads/...)"
                 value={pfThumbnailUrl}
                 onChange={(e) => setPfThumbnailUrl(e.target.value)}
-                className="flex-1 min-w-[220px] rounded-lg border border-white/15 bg-[#0C0E18] px-3 py-2 text-xs text-[#F4F6FB]"
+                className="min-w-0 w-full flex-1 rounded-lg border border-white/15 bg-[#0C0E18] px-3 py-2 text-xs text-[#F4F6FB] sm:w-auto sm:min-w-[220px]"
               />
               {safeAssetOrHttpUrl(pfThumbnailUrl) && (
                 <img

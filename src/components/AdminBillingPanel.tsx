@@ -82,6 +82,11 @@ export function AdminBillingPanel({
   const [invStatusFilter, setInvStatusFilter] = useState("ALL");
   const [payFilter, setPayFilter] = useState("ALL");
 
+  // Submission guards
+  const [creatingInv, setCreatingInv] = useState(false);
+  const [recordingPay, setRecordingPay] = useState(false);
+  const [verifyingPayId, setVerifyingPayId] = useState<string | null>(null);
+
   const filteredInvoices = useMemo(() => {
     const q = invSearch.trim().toLowerCase();
     return invoices.filter((inv) => {
@@ -100,36 +105,48 @@ export function AdminBillingPanel({
   }, [payments, payFilter]);
 
   const eligibleForPayment = invoices.filter(
-    (i) => i.status !== "DRAFT" && i.status !== "CANCELLED"
+    (i) =>
+      i.status !== "DRAFT" &&
+      i.status !== "CANCELLED" &&
+      i.status !== "PAID" &&
+      (i.totalInr === 0 || (i.balanceDueInr ?? i.totalInr) > 0)
   );
 
   async function createInvoice(e: FormEvent) {
     e.preventDefault();
-    const res = await fetch("/api/admin/invoices", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        clientId: invClientId,
-        taxPercent: Number(invTax) || 0,
-        dueDate: invDue,
-        notes: invNotes,
-        items: createItems.map((it) => ({
-          description: it.description,
-          quantity: Number(it.quantity) || 1,
-          unitPriceInr: Number(it.unitPriceInr) || 0,
-        })),
-      }),
-    });
-    const data = await res.json();
-    if (res.ok) {
-      setInvNotes("");
-      onMessage(`Invoice ${data.invoice.invoiceNumber} created.`);
-      onRefresh();
-    } else {
-      onMessage(data.error || "Could not create invoice.", true);
+    if (creatingInv) return;
+    setCreatingInv(true);
+    try {
+      const res = await fetch("/api/admin/invoices", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          clientId: invClientId,
+          taxPercent: Number(invTax) || 0,
+          dueDate: invDue,
+          notes: invNotes,
+          items: createItems.map((it) => ({
+            description: it.description,
+            quantity: Number(it.quantity) || 1,
+            unitPriceInr: Number(it.unitPriceInr) || 0,
+          })),
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setInvNotes("");
+        onMessage(`Invoice ${data.invoice.invoiceNumber} created.`);
+        onRefresh();
+      } else {
+        onMessage(data.error || "Could not create invoice.", true);
+      }
+    } catch {
+      onMessage("Network error while creating invoice. Please try again.", true);
+    } finally {
+      setCreatingInv(false);
     }
   }
 
@@ -214,53 +231,69 @@ export function AdminBillingPanel({
 
   async function recordOfflinePayment(e: FormEvent) {
     e.preventDefault();
-    const res = await fetch("/api/admin/payments", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        invoiceId: recInvId,
-        amountInr: Number(recAmount) || 0,
-        method: recMethod,
-        referenceUtr: recUtr,
-        proofNote: recNote,
-      }),
-    });
-    const data = await res.json();
-    if (res.ok) {
-      setRecUtr("");
-      setRecNote("");
-      onMessage(
-        pick(
-          lang,
-          "Payment logged as Pending Verification. Click Verify below once confirmed in your bank/UPI statement.",
-          "भुगतान सत्यापन लंबित स्थिति में दर्ज हुआ। पुष्टि के बाद नीचे सत्यापित करें पर क्लिक करें।"
-        )
-      );
-      onRefresh();
-    } else {
-      onMessage(data.error || "Could not record payment.", true);
+    if (recordingPay) return;
+    setRecordingPay(true);
+    try {
+      const res = await fetch("/api/admin/payments", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          invoiceId: recInvId,
+          amountInr: Number(recAmount) || 0,
+          method: recMethod,
+          referenceUtr: recUtr,
+          proofNote: recNote,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setRecUtr("");
+        setRecNote("");
+        onMessage(
+          pick(
+            lang,
+            "Payment logged as Pending Verification. Click Verify below once confirmed in your bank/UPI statement.",
+            "भुगतान सत्यापन लंबित स्थिति में दर्ज हुआ। पुष्टि के बाद नीचे सत्यापित करें पर क्लिक करें।"
+          )
+        );
+        onRefresh();
+      } else {
+        onMessage(data.error || "Could not record payment.", true);
+      }
+    } catch {
+      onMessage("Network error while recording payment. Please try again.", true);
+    } finally {
+      setRecordingPay(false);
     }
   }
 
   async function verifyPayment(id: string, decision: "VERIFIED" | "REJECTED") {
-    const res = await fetch(`/api/admin/payments/${id}/verify`, {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ decision, adminRemarks: remarksByPayId[id] || "" }),
-    });
-    const data = await res.json();
-    if (res.ok) {
-      setRemarksByPayId((prev) => ({ ...prev, [id]: "" }));
-      onMessage(`Payment marked ${decision}.`);
-      onRefresh();
-    } else {
-      onMessage(data.error || "Could not verify payment.", true);
+    if (verifyingPayId === id) return;
+    setVerifyingPayId(id);
+    try {
+      const res = await fetch(`/api/admin/payments/${id}/verify`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ decision, adminRemarks: remarksByPayId[id] || "" }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setRemarksByPayId((prev) => ({ ...prev, [id]: "" }));
+        onMessage(`Payment marked ${decision}.`);
+        onRefresh();
+      } else {
+        onMessage(data.error || "Could not verify payment.", true);
+      }
+    } catch {
+      onMessage("Network error while verifying payment. Please try again.", true);
+    } finally {
+      setVerifyingPayId(null);
     }
   }
 
@@ -425,10 +458,12 @@ export function AdminBillingPanel({
 
         <button
           type="submit"
-          disabled={clients.length === 0}
+          disabled={clients.length === 0 || creatingInv}
           className="cursor-pointer rounded-lg bg-[#00D4FF] px-4 py-2 text-xs font-semibold text-[#05050A] disabled:opacity-40"
         >
-          {pick(lang, "Issue Invoice", "चालान जारी करें")}
+          {creatingInv
+            ? pick(lang, "Issuing...", "जारी हो रहा है...")
+            : pick(lang, "Issue Invoice", "चालान जारी करें")}
         </button>
       </form>
 
@@ -504,10 +539,12 @@ export function AdminBillingPanel({
           />
           <button
             type="submit"
-            disabled={eligibleForPayment.length === 0}
+            disabled={eligibleForPayment.length === 0 || recordingPay}
             className="cursor-pointer rounded-lg border border-[#00D4FF]/40 bg-[#00D4FF]/10 px-4 py-2 text-xs font-semibold text-[#00D4FF] hover:bg-[#00D4FF]/20 disabled:opacity-40"
           >
-            {pick(lang, "Log Pending Payment", "लंबित भुगतान दर्ज करें")}
+            {recordingPay
+              ? pick(lang, "Logging...", "दर्ज हो रहा है...")
+              : pick(lang, "Log Pending Payment", "लंबित भुगतान दर्ज करें")}
           </button>
         </div>
       </form>
@@ -572,15 +609,17 @@ export function AdminBillingPanel({
                       />
                       <button
                         type="button"
+                        disabled={verifyingPayId === pay.id}
                         onClick={() => void verifyPayment(pay.id, "VERIFIED")}
-                        className="cursor-pointer rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-[#05050A]"
+                        className="cursor-pointer rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-[#05050A] disabled:opacity-40"
                       >
-                        Verify Paid
+                        {verifyingPayId === pay.id ? "..." : "Verify Paid"}
                       </button>
                       <button
                         type="button"
+                        disabled={verifyingPayId === pay.id}
                         onClick={() => void verifyPayment(pay.id, "REJECTED")}
-                        className="cursor-pointer rounded-lg border border-rose-500/40 px-3 py-1.5 text-xs text-rose-300"
+                        className="cursor-pointer rounded-lg border border-rose-500/40 px-3 py-1.5 text-xs text-rose-300 disabled:opacity-40"
                       >
                         Reject
                       </button>

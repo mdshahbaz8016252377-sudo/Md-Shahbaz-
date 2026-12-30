@@ -104,9 +104,13 @@ export function Footer({
 
   const isCentered = footerStyle === "centered";
   const isMinimal = footerStyle === "minimal";
-  const copyrightText =
+  const rawCopyright =
     (footer && pick(lang, footer.copyrightEn, footer.copyrightHi).trim()) ||
-    `© ${year} ${brand}. ${pick(lang, "All rights reserved.", "सर्वाधिकार सुरक्षित।")}`;
+    pick(lang, "All rights reserved.", "सर्वाधिकार सुरक्षित।");
+  const hasCopyrightPrefix = /©|copyright|कॉपीराइट/i.test(rawCopyright);
+  const copyrightText = hasCopyrightPrefix
+    ? rawCopyright
+    : `© ${year} ${brand}. ${rawCopyright}`;
   const noteText =
     (footer && pick(lang, footer.noteEn, footer.noteHi).trim()) ||
     pick(
@@ -152,7 +156,7 @@ export function Footer({
                 <a
                   href={whatsappHref}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/35 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 transition-colors hover:border-emerald-400 hover:bg-emerald-500/20"
                 >
                   <MessageCircle className="h-3.5 w-3.5" />
@@ -163,7 +167,7 @@ export function Footer({
                 <a
                   href={instagramHref}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[#8B5CF6]/40 bg-[#8B5CF6]/10 px-3 py-1.5 text-xs font-medium text-[#C4B5FD] transition-colors hover:border-[#C4B5FD] hover:bg-[#8B5CF6]/20"
                 >
                   <Instagram className="h-3.5 w-3.5" />
@@ -174,7 +178,7 @@ export function Footer({
                 <a
                   href={linkedinHref}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   aria-label="LinkedIn"
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[#0A66C2]/45 bg-[#0A66C2]/15 px-3 py-1.5 text-xs font-medium text-[#70B5F9] transition-colors hover:border-[#70B5F9] hover:bg-[#0A66C2]/25"
                 >
@@ -325,7 +329,7 @@ export function Footer({
                     <a
                       href={whatsappHref}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 hover:text-emerald-300 hover:underline transition-colors"
                     >
                       {whatsapp}
@@ -347,7 +351,7 @@ export function Footer({
                     <a
                       href={instagramHref}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 hover:text-[#C4B5FD] hover:underline transition-colors"
                     >
                       @shahbazcontentstudio
@@ -367,7 +371,7 @@ export function Footer({
                     <a
                       href={linkedinHref}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 hover:text-[#70B5F9] hover:underline transition-colors"
                     >
                       mohammad-shahbaz
@@ -386,7 +390,7 @@ export function Footer({
                   <a
                     href={directionsHref}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="text-[#F4F6FB]/90 hover:text-[#00D4FF] transition-colors"
                   >
                     {address}
@@ -396,7 +400,7 @@ export function Footer({
                   <a
                     href={directionsHref}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-[#00D4FF] hover:underline"
                   >
                     {pick(lang, "Get Directions", "दिशा-निर्देश देखें")}
@@ -410,12 +414,39 @@ export function Footer({
       </div>
 
       <div
-        className={`mx-auto flex max-w-7xl flex-col items-start justify-between gap-2 border-t border-white/10 px-4 pt-6 text-xs text-[#98A0B8]/80 sm:flex-row sm:items-center sm:px-6 lg:px-8 ${
+        className={`mx-auto flex max-w-7xl flex-col items-start justify-between gap-3 border-t border-white/10 px-4 pt-6 text-xs text-[#98A0B8]/80 sm:px-6 lg:px-8 ${
           isMinimal ? "mt-8" : "mt-12"
-        } ${isCentered ? "sm:flex-col sm:text-center" : ""}`}
+        } ${isCentered ? "items-center text-center" : ""}`}
       >
-        <p>{copyrightText}</p>
-        <p>{noteText}</p>
+        <nav
+          aria-label={pick(lang, "Legal links", "कानूनी लिंक")}
+          className={`flex flex-wrap items-center gap-x-5 gap-y-2 ${isCentered ? "justify-center" : ""}`}
+        >
+          {(
+            [
+              ["privacy-policy", "Privacy Policy", "गोपनीयता नीति"],
+              ["terms", "Terms & Conditions", "नियम एवं शर्तें"],
+              ["refund-policy", "Refund & Payment Policy", "रिफंड एवं भुगतान नीति"],
+            ] as Array<[AppRoute, string, string]>
+          ).map(([id, en, hi]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => onNavigate(id)}
+              className="cursor-pointer text-[#98A0B8] transition-colors hover:text-[#00D4FF]"
+            >
+              {pick(lang, en, hi)}
+            </button>
+          ))}
+        </nav>
+        <div
+          className={`flex w-full flex-col items-start justify-between gap-2 sm:flex-row sm:items-center ${
+            isCentered ? "sm:flex-col sm:items-center sm:text-center" : ""
+          }`}
+        >
+          <p>{copyrightText}</p>
+          <p>{noteText}</p>
+        </div>
       </div>
     </footer>
   );

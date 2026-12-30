@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   ChevronDown,
   Download,
@@ -61,20 +61,38 @@ import {
   safeAssetOrHttpUrl,
 } from "../lib/format";
 import { downloadCsv } from "../lib/csv";
-import { AdminCmsPanel } from "../components/AdminCmsPanel";
 import { AdminCrmPanel } from "../components/AdminCrmPanel";
 import { AdminBillingPanel } from "../components/AdminBillingPanel";
 import { AdminProfilePanel } from "../components/AdminProfilePanel";
 import { AdminPagesSeoPanel } from "../components/AdminPagesSeoPanel";
 import { AdminThemePanel } from "../components/AdminThemePanel";
-import { AdminMediaLibraryPanel } from "../components/AdminMediaLibraryPanel";
 import { AdminRevisionsBackupPanel } from "../components/AdminRevisionsBackupPanel";
-import { AdminVisualBuilderPanel } from "../components/AdminVisualBuilderPanel";
 import { AdminOffersPricingPanel } from "../components/AdminOffersPricingPanel";
-import { AdminContentHubPanel } from "../components/AdminContentHubPanel";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { InvoicePrintView } from "../components/InvoicePrintView";
 import { ChangePasswordCard } from "../components/ChangePasswordCard";
+
+const AdminCmsPanel = lazy(() =>
+  import("../components/AdminCmsPanel").then((m) => ({ default: m.AdminCmsPanel }))
+);
+const AdminMediaLibraryPanel = lazy(() =>
+  import("../components/AdminMediaLibraryPanel").then((m) => ({ default: m.AdminMediaLibraryPanel }))
+);
+const AdminVisualBuilderPanel = lazy(() =>
+  import("../components/AdminVisualBuilderPanel").then((m) => ({ default: m.AdminVisualBuilderPanel }))
+);
+const AdminContentHubPanel = lazy(() =>
+  import("../components/AdminContentHubPanel").then((m) => ({ default: m.AdminContentHubPanel }))
+);
+
+function AdminPanelFallback() {
+  return (
+    <div className="flex min-h-[260px] items-center justify-center rounded-xl border border-white/10 bg-[#0C0E18] p-8 text-xs text-[#98A0B8]">
+      <div className="h-5 w-5 animate-spin rounded-full border-2 border-[#00D4FF]/30 border-t-[#00D4FF]" aria-hidden="true" />
+      <span className="ml-3">Loading panel...</span>
+    </div>
+  );
+}
 
 type AdminTab =
   | "overview"
@@ -709,7 +727,7 @@ export function AdminDashboardPage({
             <div
               role="menu"
               aria-label="Admin Profile Menu"
-              className="absolute right-0 z-40 mt-2 w-64 overflow-hidden rounded-xl border border-white/15 bg-[#0C0E18] shadow-2xl"
+              className="absolute left-0 z-40 mt-2 w-64 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-white/15 bg-[#0C0E18] shadow-2xl sm:left-auto sm:right-0"
             >
               <div className="border-b border-white/10 bg-[#05050A]/60 px-4 py-3">
                 <p className="font-display text-xs font-bold text-[#F4F6FB] truncate">
@@ -855,7 +873,7 @@ export function AdminDashboardPage({
               {pick(lang, "Edit Profile & Photo", "प्रोफ़ाइल और फ़ोटो संपादित करें")}
             </button>
 
-            <nav className="mt-5 flex flex-row flex-wrap gap-1 lg:flex-col">
+            <nav className="mt-5 flex flex-row flex-nowrap gap-1 overflow-x-auto pb-1.5 lg:flex-col lg:overflow-visible lg:pb-0">
               {tabs.map((item) => (
                 <button
                   key={item.id}
@@ -865,7 +883,7 @@ export function AdminDashboardPage({
                     setFeedback("");
                     setError("");
                   }}
-                  className={`cursor-pointer whitespace-nowrap rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors ${
+                  className={`shrink-0 cursor-pointer whitespace-nowrap rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors ${
                     tab === item.id
                       ? "bg-[#00D4FF]/15 text-[#00D4FF]"
                       : "text-[#98A0B8] hover:bg-white/5 hover:text-[#F4F6FB]"
@@ -1117,6 +1135,7 @@ export function AdminDashboardPage({
                 />
               )}
 
+              <Suspense fallback={<AdminPanelFallback />}>
               {(tab === "cms" ||
                 tab === "settings" ||
                 tab === "whatsapp" ||
@@ -1228,6 +1247,7 @@ export function AdminDashboardPage({
                   onMessage={showMsg}
                 />
               )}
+              </Suspense>
 
               {tab === "backups" && (
                 <AdminRevisionsBackupPanel

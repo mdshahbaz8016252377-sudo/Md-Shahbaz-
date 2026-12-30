@@ -76,9 +76,10 @@ export function DemoThumbnail({ item, lang, onClick }: DemoThumbnailProps) {
       ) : activeSrc && !imgFailed ? (
         <img
           src={activeSrc}
-          alt={pick(lang, item.titleEn, item.titleHi)}
+          alt={`${pick(lang, item.titleEn, item.titleHi)} — ${item.category} project preview`}
           referrerPolicy="no-referrer"
           loading="lazy"
+          decoding="async"
           onError={handleImgError}
           className="h-full w-full object-cover object-center transition-transform duration-300 group-hover:scale-[1.03]"
         />

@@ -210,10 +210,17 @@ export function applyThemeToDocument(theme?: ThemeConfig | null): void {
   }
 }
 
+export interface SeoApplyOptions {
+  ogType?: "website" | "article";
+  canonicalFallbackPath?: string;
+  jsonLd?: Record<string, unknown> | null;
+}
+
 export function applySeoMetadata(
   seo: PageSeoSettings | undefined,
   lang: Language,
-  fallbackTitle = "SHAHBAZ TECH LABS — Innovating Ideas. Building the Future."
+  fallbackTitle = "SHAHBAZ TECH LABS | Web Development Agency in India",
+  options?: SeoApplyOptions
 ): void {
   if (typeof document === "undefined") return;
   const title =
@@ -234,31 +241,73 @@ export function applySeoMetadata(
     el.setAttribute("content", content);
   };
 
+  const origin = window.location.origin;
+  const toAbsoluteUrl = (raw?: string): string => {
+    if (!raw) return "";
+    if (/^https?:\/\//i.test(raw)) return raw;
+    if (raw.startsWith("/")) return `${origin}${raw}`;
+    return "";
+  };
+
+  const isNoIndex = Boolean(seo?.noIndex);
   const desc = (lang === "hi" ? seo?.metaDescriptionHi || seo?.metaDescriptionEn : seo?.metaDescriptionEn) || "";
+  const defaultOgImg = `${origin}/assets/aistudio/IMG_20261223_213523_c17af352.jpg`;
+  const ogImage = toAbsoluteUrl(seo?.ogImageUrl) || defaultOgImg;
+  const ogType = options?.ogType || "website";
+
+  let resolvedCanonical = "";
+  if (!isNoIndex) {
+    if (seo?.canonicalUrl && /^https?:\/\//i.test(seo.canonicalUrl)) {
+      resolvedCanonical = seo.canonicalUrl;
+    } else if (options?.canonicalFallbackPath) {
+      resolvedCanonical = `${origin}${options.canonicalFallbackPath}`;
+    } else {
+      const cleanPath = window.location.pathname.replace(/\/+$/, "") || "/";
+      resolvedCanonical = `${origin}${cleanPath}`;
+    }
+  }
+
   setMeta('meta[name="description"]', "name", "description", desc);
-  setMeta('meta[name="keywords"]', "name", "keywords", seo?.keywords || "");
+  setMeta('meta[name="keywords"]', "name", "keywords", isNoIndex ? "" : seo?.keywords || "");
+  setMeta('meta[name="robots"]', "name", "robots", isNoIndex ? "noindex, nofollow" : "index, follow");
+
+  setMeta('meta[property="og:site_name"]', "property", "og:site_name", "SHAHBAZ TECH LABS");
+  setMeta('meta[property="og:type"]', "property", "og:type", ogType);
+  setMeta('meta[property="og:locale"]', "property", "og:locale", lang === "hi" ? "hi_IN" : "en_IN");
+  setMeta('meta[property="og:url"]', "property", "og:url", resolvedCanonical);
   setMeta('meta[property="og:title"]', "property", "og:title", title);
   setMeta('meta[property="og:description"]', "property", "og:description", desc);
-  if (seo?.ogImageUrl) {
-    setMeta('meta[property="og:image"]', "property", "og:image", seo.ogImageUrl);
-  }
-  setMeta(
-    'meta[name="robots"]',
-    "name",
-    "robots",
-    seo?.noIndex ? "noindex, nofollow" : "index, follow"
-  );
+  setMeta('meta[property="og:image"]', "property", "og:image", ogImage);
+
+  setMeta('meta[name="twitter:card"]', "name", "twitter:card", "summary_large_image");
+  setMeta('meta[name="twitter:title"]', "name", "twitter:title", title);
+  setMeta('meta[name="twitter:description"]', "name", "twitter:description", desc);
+  setMeta('meta[name="twitter:image"]', "name", "twitter:image", ogImage);
 
   let canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
-  if (seo?.canonicalUrl && /^https?:\/\//i.test(seo.canonicalUrl)) {
+  if (resolvedCanonical) {
     if (!canonical) {
       canonical = document.createElement("link");
       canonical.rel = "canonical";
       document.head.appendChild(canonical);
     }
-    canonical.href = seo.canonicalUrl;
+    canonical.href = resolvedCanonical;
   } else if (canonical) {
     canonical.remove();
+  }
+
+  // Update dynamic structured data (JSON-LD) only when provided on indexable public pages
+  const existingLd = document.getElementById("stl-jsonld") as HTMLScriptElement | null;
+  if (options && "jsonLd" in options) {
+    if (options.jsonLd && !isNoIndex) {
+      const ldEl = existingLd || document.createElement("script");
+      ldEl.id = "stl-jsonld";
+      ldEl.type = "application/ld+json";
+      ldEl.textContent = JSON.stringify(options.jsonLd);
+      if (!existingLd) document.head.appendChild(ldEl);
+    } else if (existingLd) {
+      existingLd.remove();
+    }
   }
 }
 
