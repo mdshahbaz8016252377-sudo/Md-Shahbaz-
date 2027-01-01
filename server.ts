@@ -1376,6 +1376,7 @@ function resolveRouteSeo(pathname: string): ResolvedRouteSeo {
               "@type": "WebSite",
               "@id": `${baseUrl}/#website`,
               name: "SHAHBAZ TECH LABS",
+              alternateName: ["Shahbaz Tech Labs"],
               url: `${baseUrl}/`,
               inLanguage: ["en-IN", "hi-IN"],
               publisher: { "@id": `${baseUrl}/#organization` },

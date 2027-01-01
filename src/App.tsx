@@ -498,6 +498,7 @@ export default function App() {
                 "@type": "WebSite",
                 "@id": `${origin}/#website`,
                 name: "SHAHBAZ TECH LABS",
+                alternateName: ["Shahbaz Tech Labs"],
                 url: `${origin}/`,
                 inLanguage: ["en-IN", "hi-IN"],
                 publisher: { "@id": `${origin}/#organization` },
